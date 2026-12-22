@@ -12,20 +12,25 @@ import path from 'node:path';
 import { promisify } from 'node:util';
 import type { ZoneConfigV1 } from '@core/domain/types';
 import { createFullstackTemplate } from '@core/zones/templates';
+import {
+  buildMergedPathEnv,
+  getDefaultGitSearchDirs,
+} from '../platform/platformEnv';
 
 const execFileAsync = promisify(execFile);
 
 async function runDemoGit(cwd: string, args: string[]): Promise<void> {
+  const env = buildMergedPathEnv(process.env, getDefaultGitSearchDirs(), {
+    GIT_AUTHOR_NAME: 'Demo Developer',
+    GIT_AUTHOR_EMAIL: 'dev@ai-review.local',
+    GIT_COMMITTER_NAME: 'Demo Developer',
+    GIT_COMMITTER_EMAIL: 'dev@ai-review.local',
+    GIT_TERMINAL_PROMPT: '0',
+  });
   await execFileAsync('git', args, {
     cwd,
-    env: {
-      ...process.env,
-      GIT_AUTHOR_NAME: 'Demo Developer',
-      GIT_AUTHOR_EMAIL: 'dev@ai-review.local',
-      GIT_COMMITTER_NAME: 'Demo Developer',
-      GIT_COMMITTER_EMAIL: 'dev@ai-review.local',
-      GIT_TERMINAL_PROMPT: '0',
-    },
+    windowsHide: true,
+    env,
   });
 }
 

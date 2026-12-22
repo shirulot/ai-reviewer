@@ -21,6 +21,7 @@ import {
   Unlink,
 } from 'lucide-react';
 import type { CompareMode } from '@core/domain/types';
+import { getDesktopBridge, hasDesktopBridge } from '../bridge/desktopApi';
 import { useReviewStore } from '../store/useReviewStore';
 
 const COMPARE_MODE_OPTIONS: Array<{ value: CompareMode; label: string }> = [
@@ -93,13 +94,15 @@ export function TopContextBar() {
         ? 'var(--domain-contract)'
         : 'var(--domain-fe)';
 
+  const isMac = hasDesktopBridge() ? getDesktopBridge().platform === 'darwin' : false;
+
   return (
     <header
       style={{
         backgroundColor: 'var(--surface-panel)',
         borderColor: 'var(--border-subtle)',
       }}
-      className="titlebar-drag flex h-12 shrink-0 items-center justify-between gap-3 border-b pr-3 pl-20 select-none"
+      className={`${isMac ? 'titlebar-drag pl-20' : 'pl-3'} flex h-12 shrink-0 items-center justify-between gap-3 border-b pr-3 select-none`}
     >
       {/* 1. 左侧：当前仓库切换 + 打开目录 */}
       <div className="titlebar-no-drag flex min-w-0 items-center gap-2">

@@ -2,7 +2,8 @@
   "name": "ai-review-desktop",
   "version": "0.1.0",
   "private": true,
-  "description": "AI 时代可视化代码审查桌面应用 — 前后端两级区片蓝图、零污染任务快照与连续差量复审",
+  "author": "shirulot",
+  "description": "AI 时代可视化代码审查与需求演进桌面应用 — 支持 macOS 与 Windows 双端",
   "main": "dist-electron/main/index.cjs",
   "scripts": {
     "build:electron": "node scripts/build-electron.mjs",
@@ -10,9 +11,15 @@
     "dev:electron": "node scripts/build-electron.mjs --watch",
     "dev": "concurrently -k -n renderer,electron -c cyan,yellow \"npm run dev:renderer\" \"wait-on http://127.0.0.1:5173 && npm run build:electron && electron .\"",
     "build": "npm run typecheck && vite build && npm run build:electron",
-    "start": "AI_REVIEW_USE_BUILT=1 electron .",
+    "start": "node scripts/start-electron.mjs",
     "pack:mac": "npm run build && electron-builder --mac dir --arm64",
     "pack:dmg": "npm run build && electron-builder --mac dmg --arm64",
+    "pack:win": "npm run build && electron-builder --win nsis portable --x64",
+    "pack:win:nsis": "npm run build && electron-builder --win nsis --x64",
+    "pack:win:portable": "npm run build && electron-builder --win portable --x64",
+    "pack:win:zip": "npm run build && electron-builder --win zip --x64",
+    "pack:win:dir": "npm run build && electron-builder --win dir --x64",
+    "pack:win:arm64": "npm run build && electron-builder --win nsis zip --arm64",
     "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.node.json",
     "test": "vitest run",
     "test:watch": "vitest"
@@ -32,7 +39,7 @@
     "@tailwindcss/vite": "^4.1.7",
     "@types/diff": "^7.0.2",
     "@types/node": "^22.15.18",
-    "@types/picomatch": "^4.0.0",
+    "@types/picomatch": "^4.0.2",
     "@types/react": "^19.1.4",
     "@types/react-dom": "^19.1.4",
     "@vitejs/plugin-react": "^4.4.1",
@@ -50,7 +57,6 @@
   "build": {
     "appId": "com.aireview.desktop",
     "productName": "AI Review",
-    "electronDist": "node_modules/electron/dist",
     "directories": {
       "output": "release",
       "buildResources": "build"
@@ -58,6 +64,8 @@
     "files": [
       "dist/renderer/**/*",
       "dist-electron/**/*",
+      "build/icon.ico",
+      "build/icon.png",
       "!dist-electron/**/*.map",
       "package.json"
     ],
@@ -81,7 +89,45 @@
       ]
     },
     "dmg": {
-      "title": "AI Review"
+      "artifactName": "AI-Review-${version}-mac-${arch}.dmg"
+    },
+    "win": {
+      "icon": "build/icon.ico",
+      "artifactName": "AI-Review-${version}-win-${arch}.${ext}",
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "zip",
+          "arch": [
+            "x64"
+          ]
+        }
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "AI Review",
+      "installerIcon": "build/icon.ico",
+      "uninstallerIcon": "build/icon.ico",
+      "installerHeaderIcon": "build/icon.ico",
+      "artifactName": "AI-Review-Setup-${version}-win-${arch}.exe"
+    },
+    "portable": {
+      "artifactName": "AI-Review-Portable-${version}-win-${arch}.exe"
     }
   }
 }

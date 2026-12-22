@@ -10,6 +10,10 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import type { GitCommitSummary } from '@core/domain/types';
+import {
+  buildMergedPathEnv,
+  getDefaultGitSearchDirs,
+} from '../platform/platformEnv';
 
 const execFileAsync = promisify(execFile);
 
@@ -98,30 +102,20 @@ async function execGitBuffer(
   args: string[],
   options?: { timeoutMs?: number; maxBuffer?: number },
 ): Promise<Buffer> {
-  // macOS 双击 .app 启动时 Finder 提供的 PATH 极简，补齐常见 git 安装路径兜底
-  const basePath = process.env.PATH ?? '';
-  const mergedPath = Array.from(
-    new Set([
-      ...basePath.split(':').filter(Boolean),
-      '/opt/homebrew/bin',
-      '/usr/local/bin',
-      '/usr/bin',
-      '/bin',
-    ]),
-  ).join(':');
+  // 跨平台补齐常见 git 安装目录（Windows 支持 Git for Windows 常见目录；macOS 支持 Finder 极简 PATH）
+  const env = buildMergedPathEnv(process.env, getDefaultGitSearchDirs(), {
+    GIT_OPTIONAL_LOCKS: '0',
+    GIT_TERMINAL_PROMPT: '0',
+    LC_ALL: 'C',
+  });
 
   const { stdout } = await execFileAsync('git', [...GIT_SAFE_PREFIX_ARGS, ...args], {
     cwd,
     encoding: 'buffer',
     timeout: options?.timeoutMs ?? DEFAULT_TIMEOUT_MS,
     maxBuffer: options?.maxBuffer ?? DEFAULT_MAX_BUFFER,
-    env: {
-      ...process.env,
-      PATH: mergedPath,
-      GIT_OPTIONAL_LOCKS: '0',
-      GIT_TERMINAL_PROMPT: '0',
-      LC_ALL: 'C',
-    },
+    windowsHide: true,
+    env,
   });
   return stdout;
 }

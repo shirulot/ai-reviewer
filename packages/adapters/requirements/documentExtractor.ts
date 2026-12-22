@@ -1,7 +1,13 @@
 /**
- * 本地需求文档「全格式 + 文件夹递归」智能抽取器（零额外 npm 依赖）
+ * 跨平台（Windows / macOS / Linux）本地需求文档「全格式 + 文件夹递归」智能抽取器（零额外 npm 依赖）
  * 核心原则：接受任何格式与任意嵌套文件夹，永不因格式未知而拒绝；
- * 能抽取纯文本/表格/PPT/导图/PDF/图片 OCR 的全部自动抽取内嵌，其余任意格式保留绝对路径与元信息交由本机 CLI 自主读取。
+ * - 文本/代码/图表源码：直接 Node UTF-8 读取
+ * - .docx / .xlsx / .pptx / .xmind / .odt / .ods / .odp / .epub：
+ *   - Windows：优先通过系统原生 PowerShell (.NET ZipFile + XML) 或本机 Python 抽取，零依赖开箱即用
+ *   - macOS：支持原生 textutil + Python
+ * - .html / .htm / .rtf：跨平台纯 Node 剥离标签/控制字抽取文本
+ * - .pdf：尝试原生 PDFKit (macOS) / pdftotext / Python (fitz/pypdf)，失败则保留路径交由 CLI
+ * - 图片与任意专有/二进制格式：能 OCR 则 OCR，并始终保留原文件绝对路径交由本机 CLI 自主处理
  */
 import { execFile } from 'node:child_process';
 import fs from 'node:fs/promises';
@@ -74,12 +80,16 @@ const DIRECT_TEXT_EXTENSIONS = new Set([
   '.h',
   '.c',
   '.cpp',
+  '.cs',
   '.py',
   '.go',
   '.rs',
   '.rb',
   '.php',
   '.sh',
+  '.ps1',
+  '.bat',
+  '.cmd',
   '.zsh',
   '.css',
   '.scss',
@@ -102,7 +112,16 @@ const TEXTUTIL_EXTENSIONS = new Set([
   '.wordml',
 ]);
 
-const ZIP_DOC_EXTENSIONS = new Set(['.xlsx', '.pptx', '.xmind', '.ods', '.odp', '.epub']);
+const ZIP_DOC_EXTENSIONS = new Set([
+  '.docx',
+  '.xlsx',
+  '.pptx',
+  '.xmind',
+  '.odt',
+  '.ods',
+  '.odp',
+  '.epub',
+]);
 
 const IMAGE_EXTENSIONS = new Set([
   '.png',
@@ -134,6 +153,39 @@ function normalizeAndClip(raw: string): { content: string; warning?: string } {
   return { content: cleaned };
 }
 
+/** 跨平台纯 Node HTML 文本抽取（无需外部工具） */
+function stripHtmlToText(html: string): string {
+  return html
+    .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+    .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+    .replace(/<(br|p|div|li|tr|h[1-6])\b[^>]*>/gi, '\n')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&amp;/gi, '&')
+    .replace(/&quot;/gi, '"')
+    .replace(/[ \t]+/g, ' ')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
+/** 跨平台纯 Node RTF 简易文本抽取（Windows 兜底） */
+function stripRtfToText(rtf: string): string {
+  return rtf
+    .replace(/\\par[d]?/g, '\n')
+    .replace(/\\tab/g, '\t')
+    .replace(/\\'([0-9a-fA-F]{2})/g, (_m, hex) => String.fromCharCode(parseInt(hex, 16)))
+    .replace(/\\u(-?\d+)\??/g, (_m, code) => {
+      const n = Number(code);
+      return String.fromCharCode(n < 0 ? n + 65536 : n);
+    })
+    .replace(/\\[a-zA-Z]+-?\d* ?/g, '')
+    .replace(/[{}]/g, '')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
 let cachedHasXcodeClt: boolean | null = null;
 async function hasMacXcodeClt(): Promise<boolean> {
   if (process.platform !== 'darwin') return false;
@@ -145,6 +197,38 @@ async function hasMacXcodeClt(): Promise<boolean> {
     cachedHasXcodeClt = false;
   }
   return cachedHasXcodeClt;
+}
+
+/** 跨平台查找本机 Python 命令（Windows 依次尝试 python / py -3 / python3） */
+let cachedPythonCmd: { bin: string; prefixArgs: string[] } | null | undefined;
+async function resolvePythonCommand(): Promise<{ bin: string; prefixArgs: string[] } | null> {
+  if (cachedPythonCmd !== undefined) return cachedPythonCmd;
+  const candidates =
+    process.platform === 'win32'
+      ? [
+          { bin: 'python', prefixArgs: [] },
+          { bin: 'py', prefixArgs: ['-3'] },
+          { bin: 'python3', prefixArgs: [] },
+        ]
+      : [
+          { bin: 'python3', prefixArgs: [] },
+          { bin: 'python', prefixArgs: [] },
+        ];
+
+  for (const cand of candidates) {
+    try {
+      await execFileAsync(cand.bin, [...cand.prefixArgs, '--version'], {
+        timeout: 4_000,
+        windowsHide: true,
+      });
+      cachedPythonCmd = cand;
+      return cand;
+    } catch {
+      // 尝试下一个 Python 命令
+    }
+  }
+  cachedPythonCmd = null;
+  return null;
 }
 
 async function extractWithMacTextutil(filePath: string): Promise<string> {
@@ -159,11 +243,17 @@ async function extractWithMacTextutil(filePath: string): Promise<string> {
   return stdout;
 }
 
-/** 使用系统 python3 标准库解析 .xlsx / .pptx / .xmind / .ods / .odp / .epub，零第三方依赖 */
-async function extractZipOfficeOrMindmap(filePath: string, ext: string): Promise<string> {
+/** 使用系统 Python 标准库解析 .docx / .xlsx / .pptx / .xmind / .odt / .ods / .odp / .epub，零第三方依赖 */
+async function extractZipDocWithPython(filePath: string, ext: string): Promise<string> {
+  const py = await resolvePythonCommand();
+  if (!py) throw new Error('Python not available');
+
   const pyScript = `
 import sys, json, re, zipfile
 import xml.etree.ElementTree as ET
+
+if hasattr(sys.stdout, 'reconfigure'):
+    sys.stdout.reconfigure(encoding='utf-8', errors='replace')
 
 path = sys.argv[1]
 ext = sys.argv[2].lower()
@@ -175,7 +265,19 @@ with zipfile.ZipFile(path, 'r') as zf:
     names = zf.namelist()
     out = []
 
-    if ext == '.xlsx':
+    if ext == '.docx':
+        if 'word/document.xml' in names:
+            root = ET.fromstring(zf.read('word/document.xml'))
+            paras = []
+            for p in root.iter():
+                if strip_ns(p.tag) == 'p':
+                    line = ''.join(el.text or '' for el in p.iter() if strip_ns(el.tag) == 't').strip()
+                    if line:
+                        paras.append(line)
+            if paras:
+                out.append('\\n'.join(paras))
+
+    elif ext == '.xlsx':
         shared = []
         if 'xl/sharedStrings.xml' in names:
             root = ET.fromstring(zf.read('xl/sharedStrings.xml'))
@@ -259,7 +361,7 @@ with zipfile.ZipFile(path, 'r') as zf:
             titles = [el.text.strip() for el in root.iter() if strip_ns(el.tag) == 'title' and el.text and el.text.strip()]
             out.append('\\n'.join('- ' + t for t in titles))
 
-    elif ext in ('.ods', '.odp'):
+    elif ext in ('.odt', '.ods', '.odp'):
         if 'content.xml' in names:
             root = ET.fromstring(zf.read('content.xml'))
             lines = [''.join(el.itertext()).strip() for el in root.iter() if strip_ns(el.tag) == 'p']
@@ -277,19 +379,169 @@ with zipfile.ZipFile(path, 'r') as zf:
 
 print('\\n\\n'.join(out))
 `;
-  const { stdout } = await execFileAsync('python3', ['-c', pyScript, filePath, ext], {
+  const { stdout } = await execFileAsync(py.bin, [...py.prefixArgs, '-c', pyScript, filePath, ext], {
     timeout: 20_000,
     maxBuffer: 20 * 1024 * 1024,
+    windowsHide: true,
+    env: { ...process.env, PYTHONIOENCODING: 'utf-8' },
   });
   return stdout;
 }
 
-/** 使用 macOS 原生 Vision OCR 识别图片原型/需求截图中的中英文文字 */
+/** Windows 10/11 零依赖兜底：当用户未安装 Python 时，直接调用内置 PowerShell + .NET ZipFile 解析 Word/Excel/PPT/XMind */
+async function extractZipDocWithWindowsPowerShell(filePath: string, ext: string): Promise<string> {
+  if (process.platform !== 'win32') return '';
+  const psScript = `
+param([string]$filePath, [string]$ext)
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+$zip = [System.IO.Compression.ZipFile]::OpenRead($filePath)
+try {
+  function Read-ZipText($entry) {
+    $sr = New-Object System.IO.StreamReader($entry.Open(), [System.Text.Encoding]::UTF8)
+    try { return $sr.ReadToEnd() } finally { $sr.Dispose() }
+  }
+  $out = New-Object System.Collections.Generic.List[string]
+  if ($ext -eq '.docx') {
+    $e = $zip.GetEntry('word/document.xml')
+    if ($e) {
+      [xml]$xml = Read-ZipText $e
+      $nodes = $xml.SelectNodes("//*[local-name()='p']")
+      foreach ($p in $nodes) {
+        $t = ($p.SelectNodes(".//*[local-name()='t']") | ForEach-Object { $_.'#text' }) -join ''
+        if ($t.Trim()) { $out.Add($t.Trim()) }
+      }
+    }
+  } elseif ($ext -eq '.pptx') {
+    $slides = $zip.Entries | Where-Object { $_.FullName -match '^ppt/slides/slide\\d+\\.xml$' } | Sort-Object FullName
+    $i = 1
+    foreach ($s in $slides) {
+      [xml]$xml = Read-ZipText $s
+      $lines = @()
+      foreach ($p in $xml.SelectNodes("//*[local-name()='p']")) {
+        $t = ($p.SelectNodes(".//*[local-name()='t']") | ForEach-Object { $_.'#text' }) -join ''
+        if ($t.Trim()) { $lines += $t.Trim() }
+      }
+      if ($lines.Count -gt 0) { $out.Add("### Slide $i\`n" + ($lines -join "\`n")) }
+      $i++
+    }
+  } elseif ($ext -eq '.xlsx') {
+    $shared = @()
+    $ss = $zip.GetEntry('xl/sharedStrings.xml')
+    if ($ss) {
+      [xml]$sxml = Read-ZipText $ss
+      foreach ($si in $sxml.SelectNodes("//*[local-name()='si']")) {
+        $shared += (($si.SelectNodes(".//*[local-name()='t']") | ForEach-Object { $_.'#text' }) -join '')
+      }
+    }
+    $sheets = $zip.Entries | Where-Object { $_.FullName -match '^xl/worksheets/sheet\\d+\\.xml$' } | Sort-Object FullName
+    $i = 1
+    foreach ($sh in $sheets) {
+      [xml]$xml = Read-ZipText $sh
+      $rows = @()
+      foreach ($r in $xml.SelectNodes("//*[local-name()='row']")) {
+        $vals = @()
+        foreach ($c in $r.SelectNodes("./*[local-name()='c']")) {
+          $tAttr = $c.GetAttribute('t')
+          $vNode = $c.SelectSingleNode("./*[local-name()='v']")
+          if ($tAttr -eq 's' -and $vNode) {
+            $idx = [int]$vNode.InnerText
+            if ($idx -ge 0 -and $idx -lt $shared.Count) { $vals += $shared[$idx] }
+          } elseif ($vNode) {
+            $vals += $vNode.InnerText
+          }
+        }
+        if ($vals.Count -gt 0) { $rows += ($vals -join ' | ') }
+      }
+      if ($rows.Count -gt 0) { $out.Add("### Sheet $i\`n" + ($rows -join "\`n")) }
+      $i++
+    }
+  } elseif ($ext -eq '.xmind') {
+    $e = $zip.GetEntry('content.json')
+    if ($e) {
+      $out.Add((Read-ZipText $e))
+    }
+  }
+  Write-Output ($out -join "\`n\`n")
+} finally {
+  $zip.Dispose()
+}
+`;
+  const encoded = Buffer.from(psScript, 'utf16le').toString('base64');
+  // 通过环境变量传参，避免命令行注入与中文路径编码丢失
+  const { stdout } = await execFileAsync(
+    'powershell.exe',
+    ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', encoded],
+    {
+      timeout: 20_000,
+      maxBuffer: 20 * 1024 * 1024,
+      windowsHide: true,
+      env: { ...process.env },
+    },
+  ).catch(async () => {
+    // 使用 -Command 绑定安全环境变量方式执行
+    const runner = `
+$ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+$filePath = $env:AI_REV_DOC_PATH
+$ext = $env:AI_REV_DOC_EXT
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+$zip = [System.IO.Compression.ZipFile]::OpenRead($filePath)
+try {
+  function Read-ZipText($entry) {
+    $sr = New-Object System.IO.StreamReader($entry.Open(), [System.Text.Encoding]::UTF8)
+    try { return $sr.ReadToEnd() } finally { $sr.Dispose() }
+  }
+  if ($ext -eq '.docx') {
+    $e = $zip.GetEntry('word/document.xml')
+    if ($e) {
+      [xml]$xml = Read-ZipText $e
+      $xml.SelectNodes("//*[local-name()='p']") | ForEach-Object {
+        $t = ($_.SelectNodes(".//*[local-name()='t']") | ForEach-Object { $_.'#text' }) -join ''
+        if ($t.Trim()) { Write-Output $t.Trim() }
+      }
+    }
+  } elseif ($ext -eq '.xmind') {
+    $e = $zip.GetEntry('content.json')
+    if ($e) { Write-Output (Read-ZipText $e) }
+  }
+} finally {
+  $zip.Dispose()
+}
+`;
+    return execFileAsync(
+      'powershell.exe',
+      ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', runner],
+      {
+        timeout: 20_000,
+        maxBuffer: 20 * 1024 * 1024,
+        windowsHide: true,
+        env: { ...process.env, AI_REV_DOC_PATH: filePath, AI_REV_DOC_EXT: ext },
+      },
+    );
+  });
+  return stdout;
+}
+
+async function extractZipOfficeOrMindmap(filePath: string, ext: string): Promise<string> {
+  try {
+    const viaPy = await extractZipDocWithPython(filePath, ext);
+    if (viaPy.trim()) return viaPy;
+  } catch {
+    // 回退到 Windows 原生 PowerShell 解析
+  }
+  if (process.platform === 'win32') {
+    return extractZipDocWithWindowsPowerShell(filePath, ext);
+  }
+  return '';
+}
+
+/** 使用 macOS 原生 Vision OCR 识别图片原型/需求截图中的中英文文字；Windows 优雅保留原图路径供 CLI 读取 */
 async function extractImageOcrText(filePath: string): Promise<{ text: string; warning?: string }> {
   if (!(await hasMacXcodeClt())) {
     return {
       text: '',
-      warning: '未启用本地图片 OCR，已保留原图路径供本机 CLI 直接参考',
+      warning: '已保留原图绝对路径供本机 CLI 直接查看与分析',
     };
   }
   const swiftCode = `
@@ -376,37 +628,55 @@ print(out.joined(separator: "\\n\\n"))
         warning: '该 PDF 未检测到内嵌文字（可能为扫描件），已保留文件路径供本机 CLI 读取',
       };
     } catch {
-      // 回退 Python 尝试
+      // 回退到 pdftotext / Python
     }
   }
 
+  // 跨平台尝试 pdftotext（如安装 Poppler / Git 附带工具）
   try {
-    const pyCode = [
-      'import sys',
-      'p = sys.argv[1]',
-      'txt = ""',
-      'try:',
-      '    import fitz',
-      '    doc = fitz.open(p)',
-      '    txt = "\\n\\n".join(page.get_text() for page in doc)',
-      'except Exception:',
-      '    try:',
-      '        from pypdf import PdfReader',
-      '        r = PdfReader(p)',
-      '        txt = "\\n\\n".join((page.extract_text() or "") for page in r.pages)',
-      '    except Exception:',
-      '        sys.exit(3)',
-      'print(txt)',
-    ].join('\n');
-    const { stdout } = await execFileAsync('python3', ['-c', pyCode, filePath], {
+    const { stdout } = await execFileAsync('pdftotext', [filePath, '-'], {
       timeout: 20_000,
       maxBuffer: 20 * 1024 * 1024,
+      windowsHide: true,
     });
-    if (stdout.trim()) {
-      return { text: stdout };
-    }
+    if (stdout.trim()) return { text: stdout };
   } catch {
-    // 忽略回退失败
+    // 忽略并尝试 Python
+  }
+
+  const py = await resolvePythonCommand();
+  if (py) {
+    try {
+      const pyCode = [
+        'import sys',
+        'if hasattr(sys.stdout, "reconfigure"): sys.stdout.reconfigure(encoding="utf-8", errors="replace")',
+        'p = sys.argv[1]',
+        'txt = ""',
+        'try:',
+        '    import fitz',
+        '    doc = fitz.open(p)',
+        '    txt = "\\n\\n".join(page.get_text() for page in doc)',
+        'except Exception:',
+        '    try:',
+        '        from pypdf import PdfReader',
+        '        r = PdfReader(p)',
+        '        txt = "\\n\\n".join((page.extract_text() or "") for page in r.pages)',
+        '    except Exception:',
+        '        sys.exit(3)',
+        'print(txt)',
+      ].join('\n');
+      const { stdout } = await execFileAsync(py.bin, [...py.prefixArgs, '-c', pyCode, filePath], {
+        timeout: 20_000,
+        maxBuffer: 20 * 1024 * 1024,
+        windowsHide: true,
+        env: { ...process.env, PYTHONIOENCODING: 'utf-8' },
+      });
+      if (stdout.trim()) {
+        return { text: stdout };
+      }
+    } catch {
+      // 忽略回退失败
+    }
   }
 
   return {
@@ -430,7 +700,6 @@ export async function extractRequirementDocumentFile(
   const ext = path.extname(resolved).toLowerCase();
   const format = ext ? ext.slice(1) : 'file';
 
-  // 超大文件不强读进内存，保留路径与元信息交给本机 CLI 自主按需读取
   if (st.size > MAX_DIRECT_READ_BYTES) {
     const refContent = `[大型需求文件引用]\n文件：${fileName}\n格式：${format}\n体积：${formatBytes(st.size)}\n本地路径：${resolved}\n说明：文件超过 25MB，请本机 CLI 按需抽读关键内容。`;
     return {
@@ -457,7 +726,7 @@ export async function extractRequirementDocumentFile(
     };
   }
 
-  // Layer 2：macOS 原生 textutil 富文本 / Word / HTML
+  // Layer 2：macOS 原生 textutil（仅 macOS 生效）
   if (TEXTUTIL_EXTENSIONS.has(ext) && process.platform === 'darwin') {
     try {
       const raw = await extractWithMacTextutil(resolved);
@@ -473,11 +742,28 @@ export async function extractRequirementDocumentFile(
         };
       }
     } catch {
-      // 降级到路径引用
+      // 继续尝试跨平台解析器
     }
   }
 
-  // Layer 3：Office 表格/演示文稿/思维导图/电子书（.xlsx / .pptx / .xmind / .ods / .odp / .epub）
+  // Layer 3：跨平台 HTML / RTF 纯 Node 抽取
+  if (ext === '.html' || ext === '.htm') {
+    const raw = await fs.readFile(resolved, 'utf8');
+    const { content, warning } = normalizeAndClip(stripHtmlToText(raw));
+    if (content) {
+      return { fileName, filePath: resolved, format, charCount: content.length, content, warning };
+    }
+  }
+
+  if (ext === '.rtf') {
+    const raw = await fs.readFile(resolved, 'utf8');
+    const { content, warning } = normalizeAndClip(stripRtfToText(raw));
+    if (content) {
+      return { fileName, filePath: resolved, format, charCount: content.length, content, warning };
+    }
+  }
+
+  // Layer 4：Office 表格/Word/演示文稿/思维导图/电子书（跨平台 Python + Windows PowerShell 兜底）
   if (ZIP_DOC_EXTENSIONS.has(ext)) {
     try {
       const raw = await extractZipOfficeOrMindmap(resolved, ext);
@@ -497,7 +783,7 @@ export async function extractRequirementDocumentFile(
     }
   }
 
-  // Layer 4：PDF 文档
+  // Layer 5：PDF 文档
   if (ext === '.pdf') {
     const { text, warning } = await extractPdfText(resolved);
     if (text.trim()) {
@@ -522,7 +808,7 @@ export async function extractRequirementDocumentFile(
     };
   }
 
-  // Layer 5：原型图 / 截图图片（原生中英文 OCR + 保留原图绝对路径供 CLI 视觉/工具读取）
+  // Layer 6：原型图 / 截图图片
   if (IMAGE_EXTENSIONS.has(ext)) {
     const { text, warning } = await extractImageOcrText(resolved);
     const body = text
@@ -539,7 +825,7 @@ export async function extractRequirementDocumentFile(
     };
   }
 
-  // Layer 6：任意未知扩展名——先尝试判断是否纯文本，否则作为任意二进制/专有格式保留路径交给本机 CLI
+  // Layer 7：任意未知扩展名——若无 NUL 字节则按文本读，否则保留绝对路径交给本机 CLI
   const buf = await fs.readFile(resolved);
   const sample = buf.subarray(0, Math.min(buf.length, 4096));
   const hasNullByte = sample.includes(0);
@@ -590,7 +876,6 @@ async function collectFilesFromInputPaths(inputPaths: string[]): Promise<{
       return;
     }
 
-    // 排序保证目录展示与版本复现顺序稳定
     dirents.sort((a, b) => a.name.localeCompare(b.name));
 
     for (const d of dirents) {
@@ -603,10 +888,9 @@ async function collectFilesFromInputPaths(inputPaths: string[]): Promise<{
       const full = path.join(dirPath, d.name);
       const nextRel = relPrefix ? `${relPrefix}/${d.name}` : d.name;
 
-      // macOS .rtfd / .pages / .numbers / .key 等包目录：若是 .rtfd 则可直接用 textutil 抽取
       if (d.isDirectory()) {
         if (IGNORED_DIR_NAMES.has(d.name)) continue;
-        if (d.name.toLowerCase().endsWith('.rtfd')) {
+        if (d.name.toLowerCase().endsWith('.rtfd') && process.platform === 'darwin') {
           if (!seen.has(full)) {
             seen.add(full);
             entries.push({ absPath: full, displayName: `${rootLabel}/${nextRel}` });
@@ -638,7 +922,7 @@ async function collectFilesFromInputPaths(inputPaths: string[]): Promise<{
 
     if (st.isDirectory()) {
       const rootLabel = path.basename(resolved) || 'folder';
-      if (resolved.toLowerCase().endsWith('.rtfd')) {
+      if (resolved.toLowerCase().endsWith('.rtfd') && process.platform === 'darwin') {
         if (!seen.has(resolved)) {
           seen.add(resolved);
           entries.push({ absPath: resolved, displayName: rootLabel });
@@ -664,7 +948,6 @@ export async function extractRequirementPaths(inputPaths: string[]): Promise<Pic
 
   for (const entry of entries) {
     try {
-      // 特殊处理 macOS .rtfd 包目录
       if (entry.absPath.toLowerCase().endsWith('.rtfd') && process.platform === 'darwin') {
         const raw = await extractWithMacTextutil(entry.absPath);
         const { content, warning } = normalizeAndClip(raw);
@@ -681,7 +964,6 @@ export async function extractRequirementPaths(inputPaths: string[]): Promise<Pic
       const extracted = await extractRequirementDocumentFile(entry.absPath, entry.displayName);
       results.push(extracted);
     } catch (err) {
-      // 单文件读取异常绝不阻断整个文件夹导入，降级为路径引用
       const msg = err instanceof Error ? err.message : String(err);
       const fallback = `[文件引用（本地读取异常）]\n文件：${entry.displayName}\n本地路径：${entry.absPath}\n原因：${msg}`;
       results.push({

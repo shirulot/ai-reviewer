@@ -32,6 +32,7 @@ import {
   ZoneConfigV1Schema,
 } from '@core/schema/validation';
 import { extractRequirementPaths } from '@adapters/requirements/documentExtractor';
+import { normalizePathForKey } from '@adapters/platform/platformEnv';
 import type { ReviewAppService } from '@adapters/service/reviewAppService';
 
 function assertTrustedSender(event: IpcMainInvokeEvent): void {
@@ -53,7 +54,7 @@ export function registerIpcHandlers(params: {
   const registerAuthorizedFromDb = async () => {
     const list = await service.listWorkspaces();
     for (const item of list) {
-      authorizedRepoPaths.add(path.resolve(item.repository.rootPath));
+      authorizedRepoPaths.add(normalizePathForKey(item.repository.rootPath));
     }
   };
 
@@ -82,7 +83,7 @@ export function registerIpcHandlers(params: {
     const discovered = await service.inspectDirectoryOrDiscoverRepos(chosen);
     if (discovered.kind === 'multi') {
       for (const child of discovered.repos) {
-        authorizedRepoPaths.add(path.resolve(child.rootPath));
+        authorizedRepoPaths.add(normalizePathForKey(child.rootPath));
       }
       return {
         kind: 'multi_repo' as const,
@@ -90,9 +91,9 @@ export function registerIpcHandlers(params: {
         repos: discovered.repos,
       };
     }
-    authorizedRepoPaths.add(path.resolve(discovered.rootPath));
+    authorizedRepoPaths.add(normalizePathForKey(discovered.rootPath));
     const overview = await service.openRepository(discovered.rootPath);
-    authorizedRepoPaths.add(path.resolve(overview.repository.rootPath));
+    authorizedRepoPaths.add(normalizePathForKey(overview.repository.rootPath));
     return { kind: 'opened' as const, overview };
   });
 
@@ -108,9 +109,9 @@ export function registerIpcHandlers(params: {
     if (discovered.kind === 'multi') {
       throw new Error('请直接选择具体的单个对照仓库目录（而非包含多个子仓库的父目录）');
     }
-    authorizedRepoPaths.add(path.resolve(discovered.rootPath));
+    authorizedRepoPaths.add(normalizePathForKey(discovered.rootPath));
     const companion = await service.getCompanionOverview(discovered.rootPath);
-    authorizedRepoPaths.add(path.resolve(companion.repository.rootPath));
+    authorizedRepoPaths.add(normalizePathForKey(companion.repository.rootPath));
     return companion;
   });
 
@@ -118,7 +119,7 @@ export function registerIpcHandlers(params: {
     const repoPath = z.string().min(1).max(2048).parse(rawPath);
     const resolved = path.resolve(repoPath);
     await registerAuthorizedFromDb();
-    if (!authorizedRepoPaths.has(resolved)) {
+    if (!authorizedRepoPaths.has(normalizePathForKey(resolved))) {
       throw new Error('请先通过目录选择器授权该对照仓库');
     }
     return service.getCompanionOverview(resolved);
@@ -134,7 +135,7 @@ export function registerIpcHandlers(params: {
     const resolved = path.resolve(repoPath);
     // 仅允许打开已注册在 Workspace 历史中的仓库，防渲染层探测任意磁盘目录
     await registerAuthorizedFromDb();
-    if (!authorizedRepoPaths.has(resolved)) {
+    if (!authorizedRepoPaths.has(normalizePathForKey(resolved))) {
       throw new Error('请通过系统目录选择器授权打开新仓库');
     }
     return service.openRepository(resolved);
@@ -142,7 +143,7 @@ export function registerIpcHandlers(params: {
 
   handle('review:loadDemoWorkspace', async () => {
     const overview = await service.loadDemoWorkspace();
-    authorizedRepoPaths.add(path.resolve(overview.repository.rootPath));
+    authorizedRepoPaths.add(normalizePathForKey(overview.repository.rootPath));
     return overview;
   });
 

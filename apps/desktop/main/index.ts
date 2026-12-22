@@ -34,6 +34,14 @@ function installSecurityPolicies(): void {
 
 function createMainWindow(): BrowserWindow {
   const preloadPath = path.join(__dirname, '..', 'preload', 'index.cjs');
+  const isMac = process.platform === 'darwin';
+  const windowIconPath = path.resolve(
+    __dirname,
+    '..',
+    '..',
+    'build',
+    process.platform === 'win32' ? 'icon.ico' : 'icon.png',
+  );
 
   const win = new BrowserWindow({
     width: 1440,
@@ -42,8 +50,15 @@ function createMainWindow(): BrowserWindow {
     minHeight: 720,
     title: 'AI Review Desktop — 区片可视化代码审查工作台',
     backgroundColor: '#0e1116',
-    titleBarStyle: process.platform === 'darwin' ? 'hiddenInset' : 'default',
-    trafficLightPosition: { x: 14, y: 14 },
+    ...(isMac
+      ? {
+          titleBarStyle: 'hiddenInset' as const,
+          trafficLightPosition: { x: 14, y: 14 },
+        }
+      : {
+          autoHideMenuBar: true,
+          icon: windowIconPath,
+        }),
     show: false,
     webPreferences: {
       preload: preloadPath,
@@ -54,6 +69,11 @@ function createMainWindow(): BrowserWindow {
       allowRunningInsecureContent: false,
     },
   });
+
+  if (!isMac) {
+    // Windows / Linux 隐藏传统顶部 File/Edit 菜单条，保持审阅台界面干净聚焦
+    win.setMenuBarVisibility(false);
+  }
 
   // 禁止页面跳出或打开外部未授权弹窗
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));

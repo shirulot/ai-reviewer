@@ -6,6 +6,7 @@ import { contextBridge, ipcRenderer, webUtils } from 'electron';
 import type { DesktopBridge } from '@core/domain/types';
 
 const desktopBridge: DesktopBridge = {
+  platform: process.platform,
   listWorkspaces: () => ipcRenderer.invoke('review:listWorkspaces'),
   pickAndOpenRepository: () => ipcRenderer.invoke('review:pickAndOpenRepository'),
   openRepositoryByPath: (repoPath) => ipcRenderer.invoke('review:openRepositoryByPath', repoPath),

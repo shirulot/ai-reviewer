@@ -1077,6 +1077,8 @@ export interface SyncRequirementChangeInput {
 
 /** Preload 暴露给渲染进程的严格类型化桌面桥接契约 */
 export interface DesktopBridge {
+  /** 运行平台标识（'win32' | 'darwin' | 'linux'），用于适配标题栏布局与系统习惯 */
+  platform: string;
   listWorkspaces(): Promise<Array<{ workspace: Workspace; repository: Repository; latestSessionId?: string }>>;
   pickAndOpenRepository(): Promise<PickRepositoryResult>;
   openRepositoryByPath(repoPath: string): Promise<ReviewOverviewPayload>;

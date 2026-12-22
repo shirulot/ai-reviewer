@@ -5,16 +5,16 @@
 <h1 align="center">AI Review Desktop</h1>
 
 <p align="center">
-  <strong>面向 AI Coding 时代的本地可视化代码审查与需求演进桌面工作台</strong><br/>
+  <strong>面向 AI Coding 时代的本地可视化代码审查与需求演进桌面工作台（支持 macOS & Windows）</strong><br/>
   告别逐行盲读成百上千行 Diff —— 3 分钟审行为、拍板 AI 隐式决策、守住架构红线、闭环改码复审。
 </p>
 
 <p align="center">
+  <img src="https://img.shields.io/badge/Platform-macOS%20arm64%20%7C%20Windows%20x64-0078D6" alt="macOS & Windows" />
   <img src="https://img.shields.io/badge/Electron-36-47848F?logo=electron&logoColor=white" alt="Electron 36" />
   <img src="https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=black" alt="React 19" />
   <img src="https://img.shields.io/badge/TypeScript-5.8-3178C6?logo=typescript&logoColor=white" alt="TypeScript" />
   <img src="https://img.shields.io/badge/Storage-Local%20SQLite%20%2B%20CAS-003B57?logo=sqlite&logoColor=white" alt="SQLite + CAS" />
-  <img src="https://img.shields.io/badge/Platform-macOS%20arm64-000000?logo=apple&logoColor=white" alt="macOS arm64" />
 </p>
 
 ---
@@ -45,7 +45,7 @@
 - **红方**全力挑刺并产出高抽象简报；**蓝方**对照真实 Diff 逐条实证核验，剔除主观风格吐槽与误报，展示过滤统计与最终实锤缺陷。
 
 ### 3. 需求文档投喂、版本留档与中途变更同步
-- **全格式 + 文件夹递归投喂**：支持多选或直接拖入任意格式文件与嵌套需求文件夹——原生解析 `.md` / `.txt` / `.docx` / `.doc` / `.pdf` / `.xlsx` / `.pptx` / `.xmind` / `.html` / `.rtf` / `.json` / `.yaml` 等，支持原型截图/聊天截图的本地中英文 OCR，任意其他专有/二进制格式自动保留绝对路径供本机 CLI 读取。
+- **全格式 + 文件夹递归投喂**：支持多选或直接拖入任意格式文件与嵌套需求文件夹——原生解析 `.md` / `.txt` / `.docx` / `.doc` / `.pdf` / `.xlsx` / `.pptx` / `.xmind` / `.html` / `.rtf` / `.json` / `.yaml` 等（macOS 走系统 `textutil`/`PDFKit`/`Vision` OCR；Windows 内置 PowerShell `.NET ZipFile` 与 Python 零 Office 依赖解析），任意其他专有/二进制格式自动保留绝对路径供本机 CLI 读取。
 - **CLI 结构化整理与双轨留档**：本机 CLI（只读模式）将杂乱文档整理为带稳定编号（`REQ-01`…）、验收标准、边界条件、约束红线、Non-Goals 与待确认问题的规范档案；自动落盘 SQLite 版本快照与本地私有 Markdown（可选开启同步写入目标仓库文档目录）。
 - **中途需求变更一键同步**：研发中途改需求时，输入变更说明或补传文档，CLI 自动对照上一版增量合并生成 `v(N+1)`，保留原条目 ID 并输出 `新增 / 修改 / 废弃` 前后对照表，同步刷新审查基准，并可一键将变更项推入修改池驱动 AI 改代码。
 
@@ -56,6 +56,13 @@
 
 ---
 
+## 跨平台原生适配（macOS & Windows）
+
+- **macOS (Apple Silicon / arm64)**：沉浸式 `hiddenInset` 标题栏与原生红绿灯布局、macOS Keychain 凭据加密、原生 `textutil` / `PDFKit` / `Vision` 中英文图片 OCR。
+- **Windows 10 / 11 (x64 / arm64)**：自动隐藏旧式英文菜单栏与自适应标题栏、内置多尺寸 `icon.ico`、Windows DPAPI 凭据加密、全子进程 `windowsHide: true` 后台零 CMD 黑窗、`taskkill /T /F` 进程树清理、自动识别 `;` 分隔符与 `Path`/`PATH` 大小写、原生支持 `.exe` / `.cmd` / `.bat` 本机 CLI，以及内置 PowerShell `.NET ZipFile` 零依赖解析 Office/XMind 文档。
+
+---
+
 ## AI 引擎接入支持
 
 应用支持 **本机官方 CLI**（推荐）与 **直连 API Key** 两种模式，均经过严格的 JSON Schema（Zod）结构校验与自动纠错重试：
@@ -63,19 +70,19 @@
 | 接入通道 | 支持工具 / 提供商 | 权限与安全机制 |
 | :--- | :--- | :--- |
 | **本机官方 CLI** | `Antigravity CLI (agy)` · `OpenAI Codex CLI (codex)` · `DeepSeek CLI (dsh)` · `Claude Code CLI (claude)` | 仅调用官方公开无头命令行接口，后台静默执行不抢焦点；审查与需求整理强制 **只读沙箱/规划模式**，仅在用户显式点击修改时开启工作区写入。 |
-| **直连 API Key** | `DeepSeek` · `OpenAI-Compatible` · `Google Gemini` · `Anthropic Claude` | API Key 经操作系统安全凭证存储加密保管，永不向渲染层暴露明文；内置 Token 预算裁剪与单次/会话费用上限护栏。 |
+| **直连 API Key** | `DeepSeek` · `OpenAI-Compatible` · `Google Gemini` · `Anthropic Claude` | API Key 经操作系统安全凭证存储（macOS Keychain / Windows DPAPI）加密保管，永不向渲染层暴露明文；内置 Token 预算裁剪与单次/会话费用上限护栏。 |
 
 ---
 
 ## 快速开始
 
 ### 环境要求
-- **Node.js** `>= 22`（利用原生 `node:sqlite`，免 C++ 原生模块编译痛点）
-- **Git**（系统命令行可用）
-- **操作系统**：优先面向 **macOS (Apple Silicon / arm64)** 优化打包与本地文档抽取（`.docx`/`.rtf` 依赖 macOS `textutil`，`.pdf`/图片 OCR 依赖 macOS `PDFKit`/`Vision`，`.xlsx`/`.pptx`/`.xmind` 依赖系统 `python3`）；其他平台可通过源码开发模式运行核心代码审查能力。
+- **Node.js** `>= 22`（利用原生 `node:sqlite`，零 C++ 原生模块编译痛点）
+- **Git**（macOS 系统 Git 或 [Git for Windows](https://git-scm.com/download/win)）
+- **操作系统**：**macOS (Apple Silicon)** 或 **Windows 10 / 11 (x64 / arm64)**（Linux 亦支持源码运行）
 - **可选（推荐）**：至少安装并登录一个本机官方 CLI（如 `agy`、`codex` 或 `dsh`），或在应用「设置」中配置任意直连 API Key。
 
-### 安装与开发运行
+### 安装与开发运行（macOS / Windows 通用）
 
 ```bash
 # 1. 克隆仓库
@@ -88,25 +95,40 @@ npm install
 # 3. 启动完整开发模式（同时拉起 Vite 渲染热更新与 Electron 桌面窗口）
 npm run dev
 
-# 或先生产构建，再本地启动
+# 或先生产构建，再本地启动（跨平台兼容 PowerShell / CMD / zsh）
 npm run build && npm start
 ```
 
-### 打包 macOS 桌面应用
+### 打包桌面端应用
 
+#### macOS（Apple Silicon）
 ```bash
-# 生成 arm64 .app 应用包（输出至 release/mac-arm64/AI Review.app）
+# 生成 .app 目录包（输出至 release/mac-arm64/AI Review.app）
 npm run pack:mac
 
-# 或生成 .dmg 安装镜像
+# 生成 .dmg 安装镜像
 npm run pack:dmg
-```
 
-安装到应用程序目录后即可直接从启动台/程序坞点击图标使用：
-
-```bash
+# 安装到应用程序目录
 cp -R "release/mac-arm64/AI Review.app" /Applications/
 ```
+
+#### Windows（10 / 11）
+```powershell
+# 在 Windows 上生成 NSIS 安装向导（Setup.exe）+ 绿色单文件便携版（Portable.exe）
+npm run pack:win
+
+# 仅打包免安装绿色压缩包（AI-Review-0.1.0-win-x64.zip，在 macOS 上也可直接交叉打包）
+npm run pack:win:zip
+
+# 打包 Windows ARM64 版本
+npm run pack:win:arm64
+```
+
+#### GitHub Actions 双端自动构建发版
+仓库已内置 [.github/workflows/release.yml](./.github/workflows/release.yml)：
+- 在 GitHub 仓库的 **Actions → Build Desktop Releases (macOS & Windows) → Run workflow** 点击一次，即可云端同时编译 Windows（`Setup.exe` + `Portable.exe` + `.zip`）与 macOS（`.dmg`）产物；
+- 推送形如 `v0.1.0` 的 Git Tag 时自动发布双端 GitHub Release。
 
 ### 零门槛体验
 
@@ -134,18 +156,19 @@ flowchart LR
 
 ```text
 .
+├── .github/workflows/        # GitHub Actions 双端（Windows + macOS）自动构建发版工作流
 ├── apps/desktop/
 │   ├── main/                 # Electron 主进程入口与安全 IPC 路由
 │   ├── preload/              # 最小权限类型化 contextBridge
 │   └── renderer/             # React 19 桌面界面（简报 / 需求 / 源码 / 区片 / 设置）
 ├── packages/
 │   ├── core/                 # 零 Electron 依赖纯领域层（区片匹配、影响分析、静态扫描、Schema、Prompt）
-│   ├── adapters/             # Git 安全封装、私有 CAS 快照、SQLite Worker、文档抽取、CLI & LLM 适配器
+│   ├── adapters/             # 跨平台环境、Git 安全封装、CAS 快照、SQLite Worker、文档抽取、CLI & LLM 适配器
 │   └── analysis-worker/      # 独立线程静态分析与依赖图计算引擎
 ├── tests/                    # Vitest 端到端与单元测试套件
-├── scripts/                  # Electron 构建脚本
+├── scripts/                  # Electron 构建与跨平台启动脚本
 ├── docs/                     # 产品架构与设计评审文档
-└── build/                    # 应用图标资源
+└── build/                    # macOS (.icns) 与 Windows (.ico) 应用图标资源
 ```
 
 ---
@@ -156,7 +179,7 @@ flowchart LR
 # 全量 TypeScript 类型检查（渲染层 + Node/Electron 层）
 npm run typecheck
 
-# 运行自动化测试套件（包含真实 Git 仓库、SQLite、红蓝对抗与需求变更同步端到端测试）
+# 运行自动化测试套件（包含真实 Git 仓库、SQLite、红蓝对抗、跨平台适配与需求变更同步测试）
 npm test
 ```
 
@@ -187,7 +210,7 @@ npm test
 
 欢迎提交 Issue 或 Pull Request 交流改进思路，包括但不限于：
 - 更多语言的静态 AST 依赖解析（Kotlin / Swift / Go / Python 等）
-- Windows / Linux 桌面安装包与跨平台文档抽取适配
+- Linux 桌面安装包（AppImage / deb）适配
 - 更多自定义审查规则与团队区片模板
 
 如需了解完整架构设计背景，可阅读 [docs/product-architecture-plan.md](./docs/product-architecture-plan.md)。

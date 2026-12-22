@@ -19,6 +19,14 @@ import type {
 } from '@core/domain/types';
 import { parseAndValidateSemanticJson } from '@core/merger/semanticMerger';
 import { parseAndValidateRequirementSpecJson } from '@core/schema/requirementSpec';
+import {
+  buildMergedPathEnv,
+  buildSpawnInvocation,
+  getDefaultCliSearchDirs,
+  IS_WINDOWS,
+  resolvePlatformExecutable,
+  terminateProcessTree,
+} from '../platform/platformEnv';
 
 const execFileAsync = promisify(execFile);
 
@@ -50,7 +58,9 @@ const TOOL_SPECS: Record<
     binaryName: 'codex',
     displayName: 'OpenAI Codex CLI (本机官方)',
     group: 'primary',
-    installHint: 'brew install codex 或 npm i -g @openai/codex，执行 codex login 登录',
+    installHint: IS_WINDOWS
+      ? 'npm i -g @openai/codex，然后在终端执行 codex login 登录'
+      : 'brew install codex 或 npm i -g @openai/codex，执行 codex login 登录',
     sandboxNote: '官方只读沙箱 (--sandbox read-only) · 中等推理 (medium) · 不改仓库',
     commandSummary: 'codex exec --sandbox read-only -c model_reasoning_effort="medium" -',
   },
@@ -58,7 +68,9 @@ const TOOL_SPECS: Record<
     binaryName: 'agy',
     displayName: 'Antigravity CLI (agy 本机官方)',
     group: 'primary',
-    installHint: 'curl -fsSL https://antigravity.google/cli/install.sh | bash（默认装至 ~/.antigravity-cli/bin 或 ~/.local/bin）',
+    installHint: IS_WINDOWS
+      ? '安装官方 Antigravity CLI 并确保 agy.exe 位于 PATH 中，然后执行 agy login 登录'
+      : 'curl -fsSL https://antigravity.google/cli/install.sh | bash（默认装至 ~/.antigravity-cli/bin 或 ~/.local/bin）',
     sandboxNote: '官方无头规划模式 (--mode plan --effort medium) · 只读不写文件',
     commandSummary: 'agy --mode plan --effort medium --input-format stream-json --output-format stream-json',
   },
@@ -80,55 +92,15 @@ const TOOL_SPECS: Record<
   },
 };
 
-function buildExtendedPath(): string {
-  const home = os.homedir();
-  const base = (process.env.PATH ?? '').split(':').filter(Boolean);
-  const candidates = [
-    ...base,
-    '/opt/homebrew/bin',
-    '/usr/local/bin',
-    path.join(home, '.antigravity-cli', 'bin'),
-    path.join(home, '.antigravity', 'bin'),
-    path.join(home, '.gemini', 'antigravity', 'bin'),
-    path.join(home, 'Library', 'Application Support', 'Antigravity', 'bin'),
-    path.join(home, '.local', 'bin'),
-    path.join(home, '.claude', 'local'),
-    path.join(home, '.claude', 'bin'),
-    path.join(home, '.npm-global', 'bin'),
-    path.join(home, '.volta', 'bin'),
-    path.join(home, '.asdf', 'shims'),
-    '/usr/bin',
-    '/bin',
-  ];
-  return Array.from(new Set(candidates)).join(':');
-}
-
-async function resolveExecutable(binaryName: string, extendedPath: string): Promise<string | null> {
-  for (const dir of extendedPath.split(':')) {
-    if (!dir) continue;
-    const full = path.join(dir, binaryName);
-    try {
-      const st = await fs.stat(full);
-      if (st.isFile() && (st.mode & 0o111) !== 0) {
-        return full;
-      }
-    } catch {
-      // 继续尝试下一个目录
-    }
-  }
-  return null;
-}
-
-/** 探测本机已安装的官方 CLI（Codex / Antigravity agy / DeepSeek dsh / 其他 Claude Code）及版本号 */
+/** 探测本机已安装的官方 CLI（兼容 Windows .exe/.cmd/.bat 与 macOS/Linux 可执行文件） */
 export async function detectInstalledCliTools(): Promise<LocalCliToolStatus[]> {
-  const extendedPath = buildExtendedPath();
-  const env = { ...process.env, PATH: extendedPath };
+  const env = buildMergedPathEnv(process.env, getDefaultCliSearchDirs());
   const toolIds: LocalCliToolId[] = ['codex', 'agy', 'dsh', 'claude'];
 
   return Promise.all(
     toolIds.map(async (id) => {
       const spec = TOOL_SPECS[id];
-      const binaryPath = await resolveExecutable(spec.binaryName, extendedPath);
+      const binaryPath = await resolvePlatformExecutable(spec.binaryName, env);
       if (!binaryPath) {
         return {
           id,
@@ -144,10 +116,13 @@ export async function detectInstalledCliTools(): Promise<LocalCliToolStatus[]> {
 
       let version: string | null = null;
       try {
-        const { stdout, stderr } = await execFileAsync(binaryPath, ['--version'], {
+        const inv = buildSpawnInvocation(binaryPath, ['--version']);
+        const { stdout, stderr } = await execFileAsync(inv.command, inv.args, {
           env,
           timeout: 5_000,
           maxBuffer: 256 * 1024,
+          windowsHide: true,
+          windowsVerbatimArguments: inv.verbatimArgs,
         });
         const firstLine = (stdout || stderr).trim().split(/\r?\n/)[0] ?? '';
         version = firstLine.slice(0, 80) || '已安装';
@@ -188,15 +163,16 @@ function spawnWithStdin(params: {
       return;
     }
 
-    const child = spawn(params.binaryPath, params.args, {
+    const inv = buildSpawnInvocation(params.binaryPath, params.args);
+    const child = spawn(inv.command, inv.args, {
       cwd: params.cwd,
-      env: {
-        ...process.env,
+      env: buildMergedPathEnv(process.env, getDefaultCliSearchDirs(), {
         ...(params.extraEnv ?? {}),
-        PATH: buildExtendedPath(),
         CI: '1',
-      },
+      }),
       stdio: ['pipe', 'pipe', 'pipe'],
+      windowsHide: true,
+      windowsVerbatimArguments: inv.verbatimArgs,
     });
 
     const stdoutChunks: Buffer[] = [];
@@ -209,20 +185,22 @@ function spawnWithStdin(params: {
     };
 
     const killChild = () => {
-      try {
-        child.kill('SIGTERM');
-      } catch {
-        // ignore
-      }
-      setTimeout(() => {
-        if (child.exitCode === null) {
-          try {
-            child.kill('SIGKILL');
-          } catch {
-            // ignore
-          }
+      terminateProcessTree(child.pid, () => {
+        try {
+          child.kill('SIGTERM');
+        } catch {
+          // ignore
         }
-      }, 600);
+        setTimeout(() => {
+          if (child.exitCode === null) {
+            try {
+              child.kill('SIGKILL');
+            } catch {
+              // ignore
+            }
+          }
+        }, 600);
+      });
     };
 
     const onAbort = () => {
