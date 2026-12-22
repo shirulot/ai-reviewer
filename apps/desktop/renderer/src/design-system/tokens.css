@@ -1,0 +1,276 @@
+@import "tailwindcss";
+@import "@xyflow/react/dist/style.css";
+
+/**
+ * Semantic Design Tokens — 冷石板工程审阅台暗色主题 (Slate Graphite)
+ * 严格遵循资源管理规则：组件层严禁硬编码十六进制色值，全部经由语义 Token 消费。
+ */
+:root {
+  color-scheme: dark;
+
+  /* 层级表面 */
+  --surface-canvas: #0d1117;
+  --surface-rail: #0a0d12;
+  --surface-panel: #131820;
+  --surface-elevated: #1a212c;
+  --surface-hover: #212a38;
+  --surface-inset: #0a0e14;
+
+  /* 边框层次 */
+  --border-subtle: #1e2633;
+  --border-default: #293445;
+  --border-strong: #3b4b63;
+
+  /* 文字层次 */
+  --text-primary: #e6edf3;
+  --text-secondary: #9fb0c4;
+  --text-muted: #6e7f96;
+  --text-inverse: #0b0f14;
+
+  /* 四大域正交标识色（与红/黄/绿状态语义色清晰分离） */
+  --domain-fe: #58a6ff;
+  --domain-fe-bg: rgba(88, 166, 255, 0.11);
+  --domain-fe-border: rgba(88, 166, 255, 0.34);
+
+  --domain-contract: #d29922;
+  --domain-contract-bg: rgba(210, 153, 34, 0.13);
+  --domain-contract-border: rgba(210, 153, 34, 0.38);
+
+  --domain-be: #3fb9a0;
+  --domain-be-bg: rgba(63, 185, 160, 0.11);
+  --domain-be-border: rgba(63, 185, 160, 0.34);
+
+  --domain-infra: #8b9bb4;
+  --domain-infra-bg: rgba(139, 155, 180, 0.1);
+  --domain-infra-border: rgba(139, 155, 180, 0.3);
+
+  --domain-custom: #a3b18a;
+  --domain-custom-bg: rgba(163, 177, 138, 0.12);
+  --domain-custom-border: rgba(163, 177, 138, 0.34);
+
+  /* 状态语义色 */
+  --status-ok: #3fb950;
+  --status-ok-bg: rgba(63, 185, 80, 0.12);
+  --status-ok-border: rgba(63, 185, 80, 0.38);
+
+  --status-warn: #e3a835;
+  --status-warn-bg: rgba(227, 168, 53, 0.13);
+  --status-warn-border: rgba(227, 168, 53, 0.42);
+
+  --status-danger: #f85149;
+  --status-danger-bg: rgba(248, 81, 73, 0.13);
+  --status-danger-border: rgba(248, 81, 73, 0.45);
+
+  --status-info: #58a6ff;
+  --status-info-bg: rgba(88, 166, 255, 0.12);
+  --status-info-border: rgba(88, 166, 255, 0.35);
+
+  /* 主操作强调色（工程蓝，拒绝泛 AI 紫蓝渐变） */
+  --accent-primary: #2f81f7;
+  --accent-primary-hover: #4493f8;
+  --accent-primary-text: #ffffff;
+
+  /* 代码 Diff 专用语义色 */
+  --diff-add-bg: rgba(46, 160, 67, 0.17);
+  --diff-add-gutter: rgba(46, 160, 67, 0.28);
+  --diff-add-text: #7ee787;
+  --diff-del-bg: rgba(248, 81, 73, 0.16);
+  --diff-del-gutter: rgba(248, 81, 73, 0.28);
+  --diff-del-text: #ffa198;
+  --diff-hunk-bg: rgba(56, 139, 253, 0.12);
+
+  /* 代码语法高亮语义 Token（GitHub Dark / Slate Graphite 高对比配色，适配 Diff 红绿底色） */
+  --syn-keyword: #ff7b72;
+  --syn-string: #a5d6ff;
+  --syn-number: #79c0ff;
+  --syn-function: #d2a8ff;
+  --syn-type: #ffa657;
+  --syn-attr: #79c0ff;
+  --syn-tag: #7ee787;
+  --syn-comment: #8b949e;
+  --syn-meta: #d2a8ff;
+  --syn-variable: #e6edf3;
+  --syn-operator: #c9d1d9;
+  --syn-addition: #7ee787;
+  --syn-deletion: #ffa198;
+
+  /* 字体栈 */
+  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Segoe UI", sans-serif;
+  --font-mono: "SF Mono", "JetBrains Mono", ui-monospace, Menlo, Consolas, monospace;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  background-color: var(--surface-canvas);
+  color: var(--text-primary);
+  font-family: var(--font-sans);
+  font-size: 13px;
+  line-height: 1.45;
+  -webkit-font-smoothing: antialiased;
+  overflow: hidden;
+}
+
+.font-mono-code {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* macOS hiddenInset 顶栏拖拽区 */
+.titlebar-drag {
+  -webkit-app-region: drag;
+}
+
+.titlebar-no-drag {
+  -webkit-app-region: no-drag;
+}
+
+/* 工程风细滚动条 */
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--border-default);
+  border-radius: 4px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: var(--border-strong);
+}
+
+/* 键盘焦点可见态 (WCAG AA) */
+button:focus-visible,
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible {
+  outline: 2px solid var(--accent-primary);
+  outline-offset: 1px;
+}
+
+/* React Flow 暗黑工程风覆写（全量绑定语义 Token） */
+.react-flow__controls {
+  background: var(--surface-panel);
+  border: 1px solid var(--border-default);
+  box-shadow: none;
+}
+.react-flow__controls-button {
+  background: var(--surface-panel);
+  border-bottom: 1px solid var(--border-subtle);
+  fill: var(--text-secondary);
+}
+.react-flow__controls-button:hover {
+  background: var(--surface-hover);
+  fill: var(--text-primary);
+}
+.react-flow__attribution {
+  display: none;
+}
+
+/* 语法高亮 Token 映射（全部通过 --syn-* 语义变量消费，严禁散落硬编码色值） */
+.code-syntax .hljs-keyword,
+.code-syntax .hljs-doctag,
+.code-syntax .hljs-template-tag,
+.code-syntax .hljs-template-variable,
+.code-syntax .hljs-variable.language_ {
+  color: var(--syn-keyword);
+}
+
+.code-syntax .hljs-title,
+.code-syntax .hljs-title.function_,
+.code-syntax .hljs-section {
+  color: var(--syn-function);
+}
+
+.code-syntax .hljs-type,
+.code-syntax .hljs-title.class_,
+.code-syntax .hljs-title.class_.inherited__,
+.code-syntax .hljs-built_in {
+  color: var(--syn-type);
+}
+
+.code-syntax .hljs-string,
+.code-syntax .hljs-regexp,
+.code-syntax .hljs-meta .hljs-string {
+  color: var(--syn-string);
+}
+
+.code-syntax .hljs-number,
+.code-syntax .hljs-literal,
+.code-syntax .hljs-symbol,
+.code-syntax .hljs-bullet,
+.code-syntax .hljs-variable.constant_ {
+  color: var(--syn-number);
+}
+
+.code-syntax .hljs-attr,
+.code-syntax .hljs-attribute,
+.code-syntax .hljs-property,
+.code-syntax .hljs-selector-attr,
+.code-syntax .hljs-selector-class,
+.code-syntax .hljs-selector-id,
+.code-syntax .hljs-selector-pseudo {
+  color: var(--syn-attr);
+}
+
+.code-syntax .hljs-name,
+.code-syntax .hljs-selector-tag,
+.code-syntax .hljs-quote {
+  color: var(--syn-tag);
+}
+
+.code-syntax .hljs-meta,
+.code-syntax .hljs-meta .hljs-keyword {
+  color: var(--syn-meta);
+}
+
+.code-syntax .hljs-comment,
+.code-syntax .hljs-code,
+.code-syntax .hljs-formula {
+  color: var(--syn-comment);
+  font-style: italic;
+}
+
+.code-syntax .hljs-variable,
+.code-syntax .hljs-params,
+.code-syntax .hljs-subst {
+  color: var(--syn-variable);
+}
+
+.code-syntax .hljs-operator,
+.code-syntax .hljs-punctuation,
+.code-syntax .hljs-tag {
+  color: var(--syn-operator);
+}
+
+.code-syntax .hljs-addition {
+  color: var(--syn-addition);
+}
+
+.code-syntax .hljs-deletion {
+  color: var(--syn-deletion);
+}
+
+.code-syntax .hljs-emphasis {
+  font-style: italic;
+}
+
+.code-syntax .hljs-strong {
+  font-weight: 600;
+}

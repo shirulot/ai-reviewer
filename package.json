@@ -1,0 +1,87 @@
+{
+  "name": "ai-review-desktop",
+  "version": "0.1.0",
+  "private": true,
+  "description": "AI 时代可视化代码审查桌面应用 — 前后端两级区片蓝图、零污染任务快照与连续差量复审",
+  "main": "dist-electron/main/index.cjs",
+  "scripts": {
+    "build:electron": "node scripts/build-electron.mjs",
+    "dev:renderer": "vite",
+    "dev:electron": "node scripts/build-electron.mjs --watch",
+    "dev": "concurrently -k -n renderer,electron -c cyan,yellow \"npm run dev:renderer\" \"wait-on http://127.0.0.1:5173 && npm run build:electron && electron .\"",
+    "build": "npm run typecheck && vite build && npm run build:electron",
+    "start": "AI_REVIEW_USE_BUILT=1 electron .",
+    "pack:mac": "npm run build && electron-builder --mac dir --arm64",
+    "pack:dmg": "npm run build && electron-builder --mac dmg --arm64",
+    "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.node.json",
+    "test": "vitest run",
+    "test:watch": "vitest"
+  },
+  "dependencies": {
+    "@xyflow/react": "^13.1.0",
+    "diff": "^7.0.0",
+    "lucide-react": "^0.511.0",
+    "picomatch": "^4.0.2",
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0",
+    "typescript": "^5.8.3",
+    "zod": "^3.24.4",
+    "zustand": "^5.0.5"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "^4.1.7",
+    "@types/diff": "^7.0.2",
+    "@types/node": "^22.15.18",
+    "@types/picomatch": "^4.0.0",
+    "@types/react": "^19.1.4",
+    "@types/react-dom": "^19.1.4",
+    "@vitejs/plugin-react": "^4.4.1",
+    "concurrently": "^9.1.2",
+    "electron": "^36.3.1",
+    "electron-builder": "^26.18.0",
+    "esbuild": "^0.25.4",
+    "highlight.js": "^11.13.0",
+    "lowlight": "^3.3.0",
+    "tailwindcss": "^4.1.7",
+    "vite": "^6.3.5",
+    "vitest": "^3.1.4",
+    "wait-on": "^8.0.3"
+  },
+  "build": {
+    "appId": "com.aireview.desktop",
+    "productName": "AI Review",
+    "electronDist": "node_modules/electron/dist",
+    "directories": {
+      "output": "release",
+      "buildResources": "build"
+    },
+    "files": [
+      "dist/renderer/**/*",
+      "dist-electron/**/*",
+      "!dist-electron/**/*.map",
+      "package.json"
+    ],
+    "asar": true,
+    "asarUnpack": [
+      "dist-electron/workers/**",
+      "node_modules/typescript/**"
+    ],
+    "mac": {
+      "category": "public.app-category.developer-tools",
+      "icon": "build/icon.icns",
+      "identity": "-",
+      "hardenedRuntime": false,
+      "target": [
+        {
+          "target": "dir",
+          "arch": [
+            "arm64"
+          ]
+        }
+      ]
+    },
+    "dmg": {
+      "title": "AI Review"
+    }
+  }
+}
