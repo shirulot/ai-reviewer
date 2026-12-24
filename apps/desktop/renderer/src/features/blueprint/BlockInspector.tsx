@@ -425,7 +425,7 @@ export function BlockInspector({ overview }: BlockInspectorProps) {
               </div>
             </div>
             <p style={{ color: 'var(--text-muted)' }} className="text-[11px]">
-              配置白名单后，落在白名单之外的任何小块修改都将自动标红「范围越界」；配置仅存本地数据库，绝不污染目标仓库。
+              留空或全选均视为不限制范围（自动保存为不限制，避免后续新增模块误报越界）；仅勾选部分模块时，白名单之外的修改会自动标红「范围越界」，配置仅存本地数据库。
             </p>
 
             <div className="flex flex-col gap-3">
@@ -479,7 +479,14 @@ export function BlockInspector({ overview }: BlockInspectorProps) {
 
           <button
             type="button"
-            onClick={() => void updateTaskScope(allowedDraft, reqDraft)}
+            onClick={() => {
+              const allIds = overview.blocksState.map((b) => b.blockId);
+              const effectiveAllowed =
+                allIds.length > 0 && allIds.every((id) => allowedDraft.includes(id))
+                  ? []
+                  : allowedDraft;
+              void updateTaskScope(effectiveAllowed, reqDraft);
+            }}
             style={{
               backgroundColor: 'var(--accent-primary)',
               color: 'var(--accent-primary-text)',

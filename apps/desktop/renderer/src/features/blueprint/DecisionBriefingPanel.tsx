@@ -20,6 +20,7 @@ import {
   FileCode2,
   FilePlus2,
   FileText,
+  Forward,
   GitBranch,
   GitCompareArrows,
   Link2,
@@ -44,6 +45,14 @@ import type {
 import { getDesktopBridge } from '../../bridge/desktopApi';
 import { StatusBadge } from '../../components/Badge';
 import { useReviewStore } from '../../store/useReviewStore';
+import {
+  BriefingSectionFrame,
+  BriefingSectionNav,
+  type BriefingNavItem,
+  type BriefingSectionId,
+  type BriefingViewMode,
+} from './BriefingSectionFrame';
+import { ReportHandoffModal } from './ReportHandoffModal';
 
 interface DecisionBriefingPanelProps {
   overview: ReviewOverviewPayload;
@@ -150,6 +159,11 @@ export function DecisionBriefingPanel({
   const [editingDecisionId, setEditingDecisionId] = useState<string | null>(null);
   const [overrideDrafts, setOverrideDrafts] = useState<Record<string, string>>({});
   const [customScenarioDraft, setCustomScenarioDraft] = useState('');
+  // 分块导航：默认单块聚焦（不粘连），也可一键切换全部展开（带独立块容器与大间距）
+  const [activeSection, setActiveSection] = useState<BriefingSectionId>('behavior');
+  const [viewMode, setViewMode] = useState<BriefingViewMode>('tabbed');
+  const [decisionFilter, setDecisionFilter] = useState<'all' | 'pending' | 'resolved'>('all');
+  const [handoffOpen, setHandoffOpen] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
@@ -232,7 +246,133 @@ export function DecisionBriefingPanel({
 
   const pendingDecisionsCount = decisions.filter((d) => d.decision === 'pending').length;
   const pendingAssumptionsCount = assumptions.filter((a) => a.decision === 'pending').length;
+  const totalDecisionsCount = decisions.length + assumptions.length;
+  const totalPendingDecisions = pendingDecisionsCount + pendingAssumptionsCount;
+  const totalSeamsCount = contractSeams.length + overview.impactGraph.contractChanges.length;
+  const missingEdgesCount = scenarioProofs.filter((s) => s.status === 'missing_edge').length;
+  const breakingSeamsCount =
+    contractSeams.filter((s) => s.breakingRisk === 'breaking').length +
+    overview.impactGraph.contractChanges.filter((c) => c.severity === 'breaking_candidate').length;
   const poolCount = overview.stats.reworkOpenCount;
+
+  // 新报告加载或切会话时，自动选中首个有内容的分块（优先从 01 行为变化开始）
+  useEffect(() => {
+    if (!freshReport) return;
+    if (behaviorChanges.length > 0) setActiveSection('behavior');
+    else if (scopeCreep.length > 0) setActiveSection('scope');
+    else if (totalDecisionsCount > 0) setActiveSection('decisions');
+    else if (activePriorityFindings.length > 0) setActiveSection('findings');
+    else setActiveSection('seams_scenarios');
+  }, [freshReport?.id]);
+
+  const sectionNavItems: BriefingNavItem[] = useMemo(
+    () => [
+      {
+        id: 'behavior',
+        step: '01',
+        label: '行为与流程',
+        countText: `${behaviorChanges.length}`,
+        tone: behaviorChanges.some((b) => b.impactLevel === 'high') ? 'info' : 'neutral',
+        icon: <GitBranch size={12} style={{ color: 'var(--domain-fe)' }} />,
+      },
+      {
+        id: 'scope',
+        step: '02',
+        label: '顺手夹带',
+        countText: scopeCreep.length > 0 ? `${scopeCreep.length}` : '0',
+        tone: scopeCreep.length > 0 ? 'warn' : 'ok',
+        icon: (
+          <AlertTriangle
+            size={12}
+            style={{ color: scopeCreep.length > 0 ? 'var(--status-warn)' : 'var(--status-ok)' }}
+          />
+        ),
+      },
+      {
+        id: 'decisions',
+        step: '03',
+        label: 'AI 决策拍板',
+        countText:
+          totalDecisionsCount === 0
+            ? '0'
+            : totalPendingDecisions > 0
+              ? `待拍 ${totalPendingDecisions}`
+              : `已定 ${totalDecisionsCount}`,
+        tone:
+          totalDecisionsCount === 0
+            ? 'neutral'
+            : totalPendingDecisions > 0
+              ? 'warn'
+              : 'ok',
+        icon: <Sparkles size={12} style={{ color: 'var(--accent-primary)' }} />,
+      },
+      {
+        id: 'findings',
+        step: '04',
+        label: '实证硬伤',
+        countText: `${activePriorityFindings.length}`,
+        tone: activePriorityFindings.length > 0 ? 'danger' : 'ok',
+        icon: (
+          <AlertOctagon
+            size={12}
+            style={{
+              color:
+                activePriorityFindings.length > 0 ? 'var(--status-danger)' : 'var(--status-ok)',
+            }}
+          />
+        ),
+      },
+      {
+        id: 'seams_scenarios',
+        step: '05',
+        label: '契约与场景',
+        countText:
+          missingEdgesCount > 0
+            ? `漏 ${missingEdgesCount}`
+            : `${totalSeamsCount + scenarioProofs.length}`,
+        tone:
+          breakingSeamsCount > 0 || missingEdgesCount > 0
+            ? 'danger'
+            : totalSeamsCount + scenarioProofs.length > 0
+              ? 'info'
+              : 'neutral',
+        icon: <Link2 size={12} style={{ color: 'var(--domain-contract)' }} />,
+      },
+    ],
+    [
+      behaviorChanges,
+      scopeCreep.length,
+      totalDecisionsCount,
+      totalPendingDecisions,
+      activePriorityFindings.length,
+      missingEdgesCount,
+      breakingSeamsCount,
+      totalSeamsCount,
+      scenarioProofs.length,
+    ],
+  );
+
+  const filteredDecisions = useMemo(() => {
+    if (decisionFilter === 'pending') return decisions.filter((d) => d.decision === 'pending');
+    if (decisionFilter === 'resolved') return decisions.filter((d) => d.decision !== 'pending');
+    return decisions;
+  }, [decisions, decisionFilter]);
+
+  const filteredAssumptions = useMemo(() => {
+    if (decisionFilter === 'pending') return assumptions.filter((a) => a.decision === 'pending');
+    if (decisionFilter === 'resolved') return assumptions.filter((a) => a.decision !== 'pending');
+    return assumptions;
+  }, [assumptions, decisionFilter]);
+
+  const handleSelectSection = (id: BriefingSectionId) => {
+    setActiveSection(id);
+    if (viewMode === 'all') {
+      const el = document.getElementById(`briefing-section-${id}`);
+      el?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+  };
+
+  const showSection = (id: BriefingSectionId) => viewMode === 'all' || activeSection === id;
 
   const openPoolItems = useMemo(
     () => overview.reworkItems.filter((i) => i.status !== 'resolved'),
@@ -857,6 +997,21 @@ export function DecisionBriefingPanel({
 
                 <button
                   type="button"
+                  onClick={() => setHandoffOpen(true)}
+                  style={{
+                    backgroundColor: 'var(--domain-fe-bg)',
+                    borderColor: 'var(--domain-fe-border)',
+                    color: 'var(--domain-fe)',
+                  }}
+                  className="inline-flex items-center gap-1 rounded border px-2.5 py-1.5 text-[11px] font-semibold hover:opacity-90"
+                  title="懒得逐条看时，按勾选分块将整份审查报告直接转交给 AI（复制交接 / 懒人代审 / 直接按报告修）"
+                >
+                  <Forward size={12} />
+                  <span>转交 AI</span>
+                </button>
+
+                <button
+                  type="button"
                   disabled={Boolean(runningMode)}
                   onClick={() => void handleRunAdversarial()}
                   style={{
@@ -894,29 +1049,58 @@ export function DecisionBriefingPanel({
             )}
           </section>
 
-          {/* 平面 1：行为与流程变化图（改前 vs 改后 + 可视化步骤流 + 顺手夹带雷达） */}
-          {(behaviorChanges.length > 0 || scopeCreep.length > 0) && (
-            <section className="flex flex-col gap-2.5">
-              <div className="flex items-center justify-between">
-                <h3
-                  style={{ color: 'var(--text-primary)' }}
-                  className="inline-flex items-center gap-1.5 text-xs font-semibold"
-                >
-                  <GitBranch size={13} style={{ color: 'var(--domain-fe)' }} />
-                  <span>改了什么行为 & 流程变化（先看需求有没有歪）</span>
-                </h3>
-              </div>
+          {/* 吸顶分块导航栏：5 个独立审查大块一键切换，彻底告别大块贴在一起的超长滚动 */}
+          <BriefingSectionNav
+            items={sectionNavItems}
+            activeId={activeSection}
+            viewMode={viewMode}
+            onSelect={handleSelectSection}
+            onToggleViewMode={() => setViewMode((m) => (m === 'tabbed' ? 'all' : 'tabbed'))}
+          />
 
-              <div className="grid grid-cols-1 gap-3">
-                {behaviorChanges.map((beh) => (
+          <div className="flex flex-col gap-6">
+            {/* 分块 01：行为与流程变化图（改前 vs 改后 + 可视化步骤流） */}
+            {showSection('behavior') && (
+              <BriefingSectionFrame
+                id="behavior"
+                step="01"
+                title="改了什么行为 & 流程变化"
+                subtitle="先看业务行为与执行链路有没有改歪，存疑时再按需点开对应证据代码"
+                icon={<GitBranch size={14} style={{ color: 'var(--domain-fe)' }} />}
+                headerRight={
+                  <StatusBadge tone="info">{behaviorChanges.length} 项行为变化</StatusBadge>
+                }
+                nextSection={
+                  viewMode === 'tabbed'
+                    ? {
+                        label: `顺手夹带 (${scopeCreep.length})`,
+                        onClick: () => setActiveSection('scope'),
+                      }
+                    : undefined
+                }
+              >
+                {behaviorChanges.length === 0 ? (
                   <div
-                    key={beh.id}
                     style={{
-                      backgroundColor: 'var(--surface-panel)',
-                      borderColor: 'var(--border-default)',
+                      backgroundColor: 'var(--surface-inset)',
+                      borderColor: 'var(--border-subtle)',
+                      color: 'var(--text-muted)',
                     }}
-                    className="flex flex-col gap-2.5 rounded-lg border p-3.5 text-xs"
+                    className="rounded-lg border px-4 py-6 text-center text-xs"
                   >
+                    本次简报未提炼出独立的用户/系统行为变化条目。
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-1 gap-3.5">
+                    {behaviorChanges.map((beh) => (
+                      <div
+                        key={beh.id}
+                        style={{
+                          backgroundColor: 'var(--surface-canvas)',
+                          borderColor: 'var(--border-default)',
+                        }}
+                        className="flex flex-col gap-2.5 rounded-lg border p-3.5 text-xs"
+                      >
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="flex flex-wrap items-center gap-2">
                         <span style={{ color: 'var(--text-primary)' }} className="font-semibold">
@@ -1031,39 +1215,73 @@ export function DecisionBriefingPanel({
                         ))}
                       </div>
                     )}
+                      </div>
+                    ))}
                   </div>
-                ))}
+                )}
+              </BriefingSectionFrame>
+            )}
 
-                {/* 顺手夹带雷达 */}
-                {scopeCreep.length > 0 && (
+            {/* 分块 02：需求外顺手夹带雷达（独立大块，不再与行为变化粘连） */}
+            {showSection('scope') && (
+              <BriefingSectionFrame
+                id="scope"
+                step="02"
+                title="需求外顺手夹带雷达"
+                subtitle="识别与当前需求无关的顺手重构、跨区片修改或夹带功能，可一键入修改池要求回退"
+                icon={
+                  <AlertTriangle
+                    size={14}
+                    style={{
+                      color: scopeCreep.length > 0 ? 'var(--status-warn)' : 'var(--status-ok)',
+                    }}
+                  />
+                }
+                accent={scopeCreep.length > 0 ? 'warn' : 'ok'}
+                headerRight={
+                  <StatusBadge tone={scopeCreep.length > 0 ? 'warn' : 'ok'}>
+                    {scopeCreep.length > 0
+                      ? `检测到 ${scopeCreep.length} 处疑似夹带`
+                      : '无顺手夹带'}
+                  </StatusBadge>
+                }
+                nextSection={
+                  viewMode === 'tabbed'
+                    ? {
+                        label: `AI 决策拍板 (${totalDecisionsCount})`,
+                        onClick: () => setActiveSection('decisions'),
+                      }
+                    : undefined
+                }
+              >
+                {scopeCreep.length === 0 ? (
                   <div
                     style={{
-                      backgroundColor: 'var(--status-warn-bg)',
-                      borderColor: 'var(--status-warn-border)',
+                      backgroundColor: 'var(--status-ok-bg)',
+                      borderColor: 'var(--status-ok-border)',
+                      color: 'var(--status-ok)',
                     }}
-                    className="flex flex-col gap-2 rounded-lg border p-3 text-xs"
+                    className="flex items-center gap-2 rounded-lg border px-3.5 py-3 text-xs font-medium"
                   >
-                    <div
-                      style={{ color: 'var(--status-warn)' }}
-                      className="flex items-center gap-1.5 font-semibold"
-                    >
-                      <AlertTriangle size={13} />
-                      <span>检测到 {scopeCreep.length} 处可能属于需求外的“顺手夹带”改动</span>
-                    </div>
+                    <CheckCircle2 size={14} />
+                    <span>未检测到需求外的顺手夹带改动，改动边界聚焦。</span>
+                  </div>
+                ) : (
+                  <div className="flex flex-col gap-2.5 text-xs">
                     {scopeCreep.map((sc) => (
                       <div
                         key={sc.id}
                         style={{
-                          backgroundColor: 'var(--surface-panel)',
-                          borderColor: 'var(--border-subtle)',
+                          backgroundColor: 'var(--surface-canvas)',
+                          borderColor: 'var(--status-warn-border)',
                         }}
-                        className="flex flex-wrap items-center justify-between gap-2 rounded border px-2.5 py-2"
+                        className="flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3.5 py-2.5"
                       >
                         <div className="min-w-0 flex-1">
-                          <div style={{ color: 'var(--text-primary)' }} className="text-[11px]">
+                          <div style={{ color: 'var(--text-primary)' }} className="text-xs leading-relaxed">
                             {sc.reason}
                           </div>
-                          <div style={{ color: 'var(--text-muted)' }} className="font-mono-code text-[10px]">
+                          <div style={{ color: 'var(--text-muted)' }} className="font-mono-code mt-0.5 text-[11px]">
                             {sc.filePath}
                           </div>
                         </div>
@@ -1078,7 +1296,7 @@ export function DecisionBriefingPanel({
                               borderColor: 'var(--border-default)',
                               color: 'var(--text-secondary)',
                             }}
-                            className="rounded border px-2 py-0.5 text-[10px] hover:text-[var(--text-primary)]"
+                            className="rounded border px-2.5 py-1 text-[11px] hover:text-[var(--text-primary)]"
                           >
                             看证据代码
                           </button>
@@ -1097,9 +1315,9 @@ export function DecisionBriefingPanel({
                               borderColor: 'var(--status-danger-border)',
                               color: 'var(--status-danger)',
                             }}
-                            className="inline-flex items-center gap-1 rounded border px-2 py-0.5 text-[10px] font-medium"
+                            className="inline-flex items-center gap-1 rounded border px-2.5 py-1 text-[11px] font-medium hover:opacity-90"
                           >
-                            <Plus size={10} />
+                            <Plus size={11} />
                             <span>入池要求回退</span>
                           </button>
                         </div>
@@ -1107,48 +1325,114 @@ export function DecisionBriefingPanel({
                     ))}
                   </div>
                 )}
-              </div>
-            </section>
-          )}
+              </BriefingSectionFrame>
+            )}
 
-          {/* 平面 2：AI 悄悄拍板的决策卡（核心：审方案不审代码行） */}
-          {(decisions.length > 0 || assumptions.length > 0) && (
-            <section className="flex flex-col gap-2.5">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <h3
-                  style={{ color: 'var(--text-primary)' }}
-                  className="inline-flex items-center gap-1.5 text-xs font-semibold"
-                >
-                  <Sparkles size={13} style={{ color: 'var(--accent-primary)' }} />
-                  <span>
-                    AI 悄悄替你拍板的决策（{decisions.length + assumptions.length} 项 · 逐卡拍板即可控住方向）
-                  </span>
-                </h3>
-                {pendingDecisionsCount + pendingAssumptionsCount > 0 && (
-                  <span style={{ color: 'var(--status-warn)' }} className="text-[11px]">
-                    还有 {pendingDecisionsCount + pendingAssumptionsCount} 项待拍板
-                  </span>
-                )}
-              </div>
-
-              <div className="grid grid-cols-1 gap-2.5 md:grid-cols-2">
-                {decisions.map((dec) => {
-                  const isEditing = editingDecisionId === dec.id;
-                  const draft = overrideDrafts[dec.id] ?? dec.overrideNote ?? '';
-                  return (
-                    <div
-                      key={dec.id}
-                      style={{
-                        backgroundColor: 'var(--surface-panel)',
-                        borderColor:
-                          dec.decision === 'approved'
-                            ? 'var(--status-ok-border)'
-                            : dec.decision === 'override_requested'
-                              ? 'var(--status-danger-border)'
-                              : 'var(--border-default)',
-                      }}
-                      className="flex flex-col justify-between gap-2.5 rounded-lg border p-3.5 text-xs"
-                    >
+            {/* 分块 03：AI 悄悄拍板的决策卡（核心：审方案不审代码行，带筛选器） */}
+            {showSection('decisions') && (
+              <BriefingSectionFrame
+                id="decisions"
+                step="03"
+                title={`AI 悄悄替你拍板的决策（${totalDecisionsCount} 项）`}
+                subtitle="逐卡拍板即可控住技术与产品方向，不满意点「改方案」自动入修改池"
+                icon={<Sparkles size={14} style={{ color: 'var(--accent-primary)' }} />}
+                accent={totalPendingDecisions > 0 ? 'warn' : totalDecisionsCount > 0 ? 'ok' : 'default'}
+                headerRight={
+                  totalDecisionsCount > 0 ? (
+                    <div className="flex flex-wrap items-center gap-2">
+                      <div
+                        style={{
+                          backgroundColor: 'var(--surface-inset)',
+                          borderColor: 'var(--border-default)',
+                        }}
+                        className="inline-flex rounded-md border p-0.5 text-[11px]"
+                      >
+                        {(
+                          [
+                            { id: 'all', label: `全部 (${totalDecisionsCount})` },
+                            { id: 'pending', label: `待拍板 (${totalPendingDecisions})` },
+                            {
+                              id: 'resolved',
+                              label: `已拍板 (${totalDecisionsCount - totalPendingDecisions})`,
+                            },
+                          ] as const
+                        ).map((f) => (
+                          <button
+                            key={f.id}
+                            type="button"
+                            onClick={() => setDecisionFilter(f.id)}
+                            style={{
+                              backgroundColor:
+                                decisionFilter === f.id ? 'var(--surface-elevated)' : 'transparent',
+                              color:
+                                decisionFilter === f.id
+                                  ? 'var(--text-primary)'
+                                  : 'var(--text-muted)',
+                            }}
+                            className="rounded px-2 py-0.5 font-medium transition-colors hover:text-[var(--text-primary)]"
+                          >
+                            {f.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  ) : null
+                }
+                nextSection={
+                  viewMode === 'tabbed'
+                    ? {
+                        label: `实证硬伤 (${activePriorityFindings.length})`,
+                        onClick: () => setActiveSection('findings'),
+                      }
+                    : undefined
+                }
+              >
+                {filteredDecisions.length === 0 && filteredAssumptions.length === 0 ? (
+                  <div
+                    style={{
+                      backgroundColor:
+                        totalDecisionsCount > 0 && decisionFilter === 'pending'
+                          ? 'var(--status-ok-bg)'
+                          : 'var(--surface-inset)',
+                      borderColor:
+                        totalDecisionsCount > 0 && decisionFilter === 'pending'
+                          ? 'var(--status-ok-border)'
+                          : 'var(--border-subtle)',
+                      color:
+                        totalDecisionsCount > 0 && decisionFilter === 'pending'
+                          ? 'var(--status-ok)'
+                          : 'var(--text-muted)',
+                    }}
+                    className="flex items-center justify-center gap-2 rounded-lg border px-4 py-6 text-xs font-medium"
+                  >
+                    {totalDecisionsCount > 0 && decisionFilter === 'pending' ? (
+                      <>
+                        <CheckCircle2 size={14} />
+                        <span>全部 {totalDecisionsCount} 项 AI 隐式决策均已完成拍板！</span>
+                      </>
+                    ) : (
+                      <span>当前筛选条件下没有需要处理的决策项。</span>
+                    )}
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-1 gap-3.5 md:grid-cols-2">
+                    {filteredDecisions.map((dec) => {
+                      const isEditing = editingDecisionId === dec.id;
+                      const draft = overrideDrafts[dec.id] ?? dec.overrideNote ?? '';
+                      return (
+                        <div
+                          key={dec.id}
+                          style={{
+                            backgroundColor: 'var(--surface-canvas)',
+                            borderColor:
+                              dec.decision === 'approved'
+                                ? 'var(--status-ok-border)'
+                                : dec.decision === 'override_requested'
+                                  ? 'var(--status-danger-border)'
+                                  : 'var(--border-default)',
+                          }}
+                          className="flex flex-col justify-between gap-2.5 rounded-lg border p-3.5 text-xs"
+                        >
                       <div className="space-y-1.5">
                         <div className="flex items-start justify-between gap-2">
                           <span style={{ color: 'var(--text-primary)' }} className="font-semibold">
@@ -1335,11 +1619,11 @@ export function DecisionBriefingPanel({
                 })}
 
                 {/* 兼容展示旧/补充 assumptions 卡片 */}
-                {assumptions.map((asmp) => (
+                {filteredAssumptions.map((asmp) => (
                   <div
                     key={asmp.id}
                     style={{
-                      backgroundColor: 'var(--surface-panel)',
+                      backgroundColor: 'var(--surface-canvas)',
                       borderColor:
                         asmp.decision === 'confirmed'
                           ? 'var(--status-ok-border)'
@@ -1434,56 +1718,74 @@ export function DecisionBriefingPanel({
                     </div>
                   </div>
                 ))}
-              </div>
-            </section>
-          )}
+                  </div>
+                )}
+              </BriefingSectionFrame>
+            )}
 
-          {/* 平面 3：实证硬伤（只看真会出线上故障的问题） */}
-          <section className="flex flex-col gap-2">
-            <h3
-              style={{ color: 'var(--text-primary)' }}
-              className="inline-flex items-center gap-1.5 text-xs font-semibold"
-            >
-              <AlertOctagon
-                size={13}
-                style={{
-                  color:
-                    activePriorityFindings.length > 0
-                      ? 'var(--status-danger)'
-                      : 'var(--status-ok)',
-                }}
-              />
-              <span>实证硬伤与架构红线（{activePriorityFindings.length} 项）</span>
-            </h3>
-
-            {activePriorityFindings.length === 0 ? (
-              <div
-                style={{
-                  backgroundColor: 'var(--status-ok-bg)',
-                  borderColor: 'var(--status-ok-border)',
-                  color: 'var(--status-ok)',
-                }}
-                className="flex items-center gap-2 rounded-md border px-3.5 py-2 text-xs font-medium"
+            {/* 分块 04：实证硬伤（只看真会出线上故障的问题） */}
+            {showSection('findings') && (
+              <BriefingSectionFrame
+                id="findings"
+                step="04"
+                title={`实证硬伤与架构红线（${activePriorityFindings.length} 项）`}
+                subtitle="已剔除主观代码风格噪音，仅保留可触发线上故障的缺陷与架构/禁区违例"
+                icon={
+                  <AlertOctagon
+                    size={14}
+                    style={{
+                      color:
+                        activePriorityFindings.length > 0
+                          ? 'var(--status-danger)'
+                          : 'var(--status-ok)',
+                    }}
+                  />
+                }
+                accent={activePriorityFindings.length > 0 ? 'danger' : 'ok'}
+                headerRight={
+                  <StatusBadge tone={activePriorityFindings.length > 0 ? 'danger' : 'ok'}>
+                    {activePriorityFindings.length > 0
+                      ? `${activePriorityFindings.length} 项待处理`
+                      : '零硬伤'}
+                  </StatusBadge>
+                }
+                nextSection={
+                  viewMode === 'tabbed'
+                    ? {
+                        label: `契约与场景 (${totalSeamsCount + scenarioProofs.length})`,
+                        onClick: () => setActiveSection('seams_scenarios'),
+                      }
+                    : undefined
+                }
               >
-                <CheckCircle2 size={14} />
-                <span>未检出线上故障级硬伤或架构红线冲突。</span>
-              </div>
-            ) : (
-              <div className="flex flex-col gap-2">
-                {activePriorityFindings.map((f) => {
-                  const inPool = isTextInPool(f.filePath, f.title);
-                  return (
-                    <div
-                      key={f.id}
-                      style={{
-                        backgroundColor: 'var(--surface-panel)',
-                        borderColor:
-                          f.severity === 'high'
-                            ? 'var(--status-danger-border)'
-                            : 'var(--status-warn-border)',
-                      }}
-                      className="flex flex-col gap-1.5 rounded-lg border p-3.5 text-xs"
-                    >
+                {activePriorityFindings.length === 0 ? (
+                  <div
+                    style={{
+                      backgroundColor: 'var(--status-ok-bg)',
+                      borderColor: 'var(--status-ok-border)',
+                      color: 'var(--status-ok)',
+                    }}
+                    className="flex items-center gap-2 rounded-lg border px-3.5 py-3 text-xs font-medium"
+                  >
+                    <CheckCircle2 size={14} />
+                    <span>未检出线上故障级硬伤或架构红线冲突。</span>
+                  </div>
+                ) : (
+                  <div className="flex flex-col gap-3">
+                    {activePriorityFindings.map((f) => {
+                      const inPool = isTextInPool(f.filePath, f.title);
+                      return (
+                        <div
+                          key={f.id}
+                          style={{
+                            backgroundColor: 'var(--surface-canvas)',
+                            borderColor:
+                              f.severity === 'high'
+                                ? 'var(--status-danger-border)'
+                                : 'var(--status-warn-border)',
+                          }}
+                          className="flex flex-col gap-1.5 rounded-lg border p-3.5 text-xs"
+                        >
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <div className="flex items-center gap-2">
                           <ShieldAlert
@@ -1617,30 +1919,58 @@ export function DecisionBriefingPanel({
                     </div>
                   );
                 })}
-              </div>
+                  </div>
+                )}
+              </BriefingSectionFrame>
             )}
-          </section>
 
-          {/* 平面 4：对外接缝契约 + 人话行为场景验收清单（双栏） */}
-          <section className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-            {/* 左：对外接缝与契约 */}
-            <div
-              style={{
-                backgroundColor: 'var(--surface-panel)',
-                borderColor: 'var(--border-default)',
-              }}
-              className="flex flex-col gap-2.5 rounded-lg border p-3.5 text-xs"
-            >
-              <div className="flex items-center justify-between">
-                <h3
-                  style={{ color: 'var(--text-primary)' }}
-                  className="inline-flex items-center gap-1.5 font-semibold"
-                >
-                  <Link2 size={13} style={{ color: 'var(--domain-contract)' }} />
-                  <span>
-                    对外接缝与契约变化 ({contractSeams.length + overview.impactGraph.contractChanges.length})
-                  </span>
-                </h3>
+            {/* 分块 05：对外接缝契约 + 人话行为场景验收清单（独立大块内的清爽双栏） */}
+            {showSection('seams_scenarios') && (
+              <BriefingSectionFrame
+                id="seams_scenarios"
+                step="05"
+                title="对外接缝契约 & 行为场景验收"
+                subtitle="锁死跨模块/跨端接口地基，核查关键边界场景覆盖度并随时补充遗漏场景"
+                icon={<Link2 size={14} style={{ color: 'var(--domain-contract)' }} />}
+                accent={breakingSeamsCount > 0 || missingEdgesCount > 0 ? 'warn' : 'default'}
+                headerRight={
+                  <div className="flex items-center gap-1.5">
+                    <StatusBadge tone={breakingSeamsCount > 0 ? 'danger' : 'contract'}>
+                      契约 {totalSeamsCount}
+                    </StatusBadge>
+                    <StatusBadge tone={missingEdgesCount > 0 ? 'danger' : 'ok'}>
+                      {missingEdgesCount > 0
+                        ? `漏边界 ${missingEdgesCount}`
+                        : `场景 ${scenarioProofs.length}`}
+                    </StatusBadge>
+                  </div>
+                }
+                nextSection={
+                  viewMode === 'tabbed'
+                    ? {
+                        label: '回到 01 行为与流程',
+                        onClick: () => setActiveSection('behavior'),
+                      }
+                    : undefined
+                }
+              >
+                <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+                  {/* 左：对外接缝与契约 */}
+                  <div
+                    style={{
+                      backgroundColor: 'var(--surface-canvas)',
+                      borderColor: 'var(--border-default)',
+                    }}
+                    className="flex flex-col gap-2.5 rounded-lg border p-3.5 text-xs"
+                  >
+                    <div className="flex items-center justify-between">
+                      <h4
+                        style={{ color: 'var(--text-primary)' }}
+                        className="inline-flex items-center gap-1.5 font-semibold"
+                      >
+                        <Link2 size={13} style={{ color: 'var(--domain-contract)' }} />
+                        <span>对外接缝与契约变化 ({totalSeamsCount})</span>
+                      </h4>
                 <span style={{ color: 'var(--text-muted)' }} className="text-[10px]">
                   锁死接口与地基，内部实现可黑盒化
                 </span>
@@ -1762,19 +2092,19 @@ export function DecisionBriefingPanel({
             {/* 右：人话行为场景验收清单 */}
             <div
               style={{
-                backgroundColor: 'var(--surface-panel)',
+                backgroundColor: 'var(--surface-canvas)',
                 borderColor: 'var(--border-default)',
               }}
               className="flex flex-col gap-2.5 rounded-lg border p-3.5 text-xs"
             >
               <div className="flex items-center justify-between">
-                <h3
+                <h4
                   style={{ color: 'var(--text-primary)' }}
                   className="inline-flex items-center gap-1.5 font-semibold"
                 >
                   <ShieldCheck size={13} style={{ color: 'var(--status-ok)' }} />
                   <span>行为场景验收清单（审“漏了哪些边界”）</span>
-                </h3>
+                </h4>
               </div>
 
               {scenarioProofs.length === 0 ? (
@@ -1908,8 +2238,22 @@ export function DecisionBriefingPanel({
                 </button>
               </div>
             </div>
-          </section>
+                </div>
+              </BriefingSectionFrame>
+            )}
+          </div>
         </>
+      )}
+
+      {/* 审查简报一键转交 AI 弹窗（复制交接 Prompt / 懒人代审 / 直接派发 CLI 修复） */}
+      {freshReport && (
+        <ReportHandoffModal
+          open={handoffOpen}
+          onClose={() => setHandoffOpen(false)}
+          overview={overview}
+          activePriorityFindings={activePriorityFindings}
+          cliTools={cliTools}
+        />
       )}
     </div>
   );

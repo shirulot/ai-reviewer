@@ -130,6 +130,13 @@ export function BaselineModal() {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    // 全选所有模块等价于不限制范围（存为 []），防止后续仓库新增模块被误判越界
+    const allBlockIds = overview.blocksState.map((b) => b.blockId);
+    const effectiveAllowedIds =
+      allBlockIds.length > 0 && allBlockIds.every((id) => allowedIds.includes(id))
+        ? []
+        : allowedIds;
+
     if (activeTab === 'commit') {
       if (!canSubmitCommit) return;
       if (commitMode === 'single') {
@@ -137,7 +144,7 @@ export function BaselineModal() {
           toRef: selectedCommit?.oid ?? 'HEAD',
           title: title.trim() || undefined,
           requirementSummary: requirement.trim() || undefined,
-          allowedBlockIds: allowedIds,
+          allowedBlockIds: effectiveAllowedIds,
         });
       } else if (normalizedRange) {
         await startCommitReviewSession({
@@ -146,14 +153,14 @@ export function BaselineModal() {
           includeFromCommit: normalizedRange.includeFromCommit,
           title: title.trim() || undefined,
           requirementSummary: requirement.trim() || undefined,
-          allowedBlockIds: allowedIds,
+          allowedBlockIds: effectiveAllowedIds,
         });
       }
     } else {
       await captureBaselineAndStartSession({
         title: title.trim() || `${overview.repository.name} 新任务审查`,
         requirementSummary: requirement,
-        allowedBlockIds: allowedIds,
+        allowedBlockIds: effectiveAllowedIds,
       });
     }
     setTitle('');
@@ -549,7 +556,7 @@ export function BaselineModal() {
           <div className="flex flex-col gap-1.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span style={{ color: 'var(--text-secondary)' }}>
-                本次允许改动的模块白名单（可选，留空不限制 · 已选 {allowedIds.length}/
+                本次允许改动的模块白名单（可选，留空或全选均不限制 · 已选 {allowedIds.length}/
                 {overview.blocksState.length}）
               </span>
               {overview.blocksState.length > 0 && (

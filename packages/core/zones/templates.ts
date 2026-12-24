@@ -456,6 +456,7 @@ export function inferZoneConfigFromPaths(
     }
 
     // 2. 根目录配置文件、CI、构建脚本、文档
+    const isGradleScript = lower.endsWith('.gradle') || lower.endsWith('.gradle.kts');
     if (
       parts.length === 1 ||
       topDir === '.github' ||
@@ -463,13 +464,16 @@ export function inferZoneConfigFromPaths(
       topDir === 'docs' ||
       topDir === 'gradle' ||
       topDir === 'build' ||
-      lower.endsWith('.gradle') ||
-      lower.endsWith('.gradle.kts')
+      isGradleScript
     ) {
-      const glob = parts.length === 1 ? filePath : `${topDir}/**`;
       if (topDir === 'docs') {
         registerGroup('infra-docs', 'infra', '文档与方案', 'normal', 'docs/**', isPriority);
+      } else if (isGradleScript) {
+        // 关键修复：模块内部的 app/build.gradle 等只匹配构建脚本本身，绝不能展开成 app/** 吞并业务模块！
+        registerGroup('infra-build', 'infra', '构建配置与依赖', 'sensitive', '**/*.gradle', isPriority);
+        registerGroup('infra-build', 'infra', '构建配置与依赖', 'sensitive', '**/*.gradle.kts', isPriority);
       } else {
+        const glob = parts.length === 1 ? filePath : `${topDir}/**`;
         registerGroup('infra-build', 'infra', '构建配置与依赖', 'sensitive', glob, isPriority);
       }
       continue;
@@ -590,6 +594,61 @@ export function inferZoneConfigFromPaths(
     domains,
     blocks,
     boundaryRules,
+  };
+}
+
+const ALLOWED_INFRA_BUILD_DIR_GLOBS = new Set([
+  '.github/**',
+  'scripts/**',
+  'gradle/**',
+  'build/**',
+]);
+
+// 自愈修复历史上因 `.gradle` 误展开 `${topDir}/**` 导致 `infra-build` 吞并整个业务模块（如 app/**、common_ui/**）的旧区片配置。
+// 仅移除不属于根配置目录的宽泛 `<module>/**` 通配，并补回精确的 Gradle 脚本通配规则。
+export function repairCorruptedInfraBuildGlobs(config: ZoneConfigV1): {
+  config: ZoneConfigV1;
+  repaired: boolean;
+} {
+  let repaired = false;
+  const nextBlocks = config.blocks.map((block) => {
+    if (block.id !== 'infra-build') return block;
+
+    const cleaned: string[] = [];
+    let removedWildcardModuleDir = false;
+
+    for (const glob of block.includeGlobs) {
+      const normalized = glob.replace(/\\/g, '/').trim();
+      const isTopLevelDirWildcard =
+        /^[^/*?{}[\]]+\/\*\*$/.test(normalized) && !ALLOWED_INFRA_BUILD_DIR_GLOBS.has(normalized);
+      if (isTopLevelDirWildcard) {
+        removedWildcardModuleDir = true;
+        continue;
+      }
+      cleaned.push(glob);
+    }
+
+    if (!removedWildcardModuleDir) return block;
+
+    repaired = true;
+    const globSet = new Set(cleaned);
+    globSet.add('**/*.gradle');
+    globSet.add('**/*.gradle.kts');
+    return {
+      ...block,
+      includeGlobs: Array.from(globSet),
+    };
+  });
+
+  if (!repaired) {
+    return { config, repaired: false };
+  }
+  return {
+    config: {
+      ...config,
+      blocks: nextBlocks,
+    },
+    repaired: true,
   };
 }
 

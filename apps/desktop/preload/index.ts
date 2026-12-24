@@ -63,6 +63,12 @@ const desktopBridge: DesktopBridge = {
     ipcRenderer.invoke('review:executeLocalCliSemanticAnalysis', params),
   executeLocalCliFix: (params) => ipcRenderer.invoke('review:executeLocalCliFix', params),
   executeLocalCliBatchFix: (params) => ipcRenderer.invoke('review:executeLocalCliBatchFix', params),
+  buildReportHandoffPrompt: (params) =>
+    ipcRenderer.invoke('review:buildReportHandoffPrompt', params),
+  exportReportHandoffMarkdown: (params) =>
+    ipcRenderer.invoke('review:exportReportHandoffMarkdown', params),
+  executeReportHandoffWithCli: (params) =>
+    ipcRenderer.invoke('review:executeReportHandoffWithCli', params),
   cancelLlmAnalysis: (sessionId) => ipcRenderer.invoke('review:cancelLlmAnalysis', sessionId),
   pickRequirementFiles: () => ipcRenderer.invoke('review:pickRequirementFiles'),
   pickRequirementFolders: () => ipcRenderer.invoke('review:pickRequirementFolders'),

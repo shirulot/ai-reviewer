@@ -9,6 +9,7 @@ import type {
   AIAssumptionItem,
   AIDecisionItem,
   AnalysisProvenance,
+  BuildReportHandoffInput,
   CompanionRepoOverview,
   CompareMode,
   CoverageSummary,
@@ -18,6 +19,8 @@ import type {
   ExecuteLocalCliBatchFixInput,
   ExecuteLocalCliFixInput,
   ExecuteLocalCliFixResult,
+  ExecuteReportHandoffCliInput,
+  ExecuteReportHandoffResult,
   FileDiffDetail,
   FileDiffMeta,
   FindingLifecycleStatus,
@@ -62,11 +65,19 @@ import {
   parseAndValidateSemanticJson,
 } from '@core/merger/semanticMerger';
 import { buildStructuredReworkPrompt } from '@core/prompt/reworkPromptBuilder';
+import {
+  buildReportHandoffMarkdown,
+  parseReportHandoffTriageReply,
+} from '@core/prompt/reportHandoffBuilder';
 import { formatRequirementForReviewContext } from '@core/requirements/requirementPromptBuilder';
 import { buildStableAnchor } from '@core/scanner/staticRiskScanner';
 import { ZoneConfigV1Schema } from '@core/schema/validation';
 import { classifyFileReviewTriage } from '@core/zones/reviewTriage';
-import { detectProjectProfile, inferZoneConfigFromPaths } from '@core/zones/templates';
+import {
+  detectProjectProfile,
+  inferZoneConfigFromPaths,
+  repairCorruptedInfraBuildGlobs,
+} from '@core/zones/templates';
 import { resolveRecommendedEntryView, ZoneMatcher } from '@core/zones/zoneMatcher';
 import {
   createTestMemoryCryptoBackend,
@@ -75,6 +86,7 @@ import {
 } from '@adapters/llm/credentialStore';
 import {
   detectInstalledCliTools,
+  executeLocalCliReadOnlyText,
   executeLocalCliStructuredReview,
   executeLocalCliWorkspaceFix,
   getLocalCliToolSpec,
@@ -85,7 +97,7 @@ import {
   LlmAdapterRegistry,
   type FetchLike,
 } from '@adapters/llm/providerAdapters';
-import { isTsJsSupportedFile } from '@adapters/parsers/tsAstParser';
+import { isDependencyAnalyzableFile } from '@adapters/parsers/multiLangDependencyParser';
 import { AnalysisWorkerClient } from '@worker/analysisWorkerClient';
 import {
   applyDemoAiReworkFix,
@@ -106,6 +118,100 @@ import { ReviewDatabaseClient } from '../storage/dbWorkerClient';
 
 function newId(prefix: string): string {
   return `${prefix}_${crypto.randomUUID().replace(/-/g, '').slice(0, 14)}`;
+}
+
+/** 判断路径是否属于测试目录或测试文件（用于依赖采样排序时略降权） */
+function isTestCandidatePath(filePath: string): boolean {
+  const normalized = filePath.replace(/\\/g, '/');
+  const lower = normalized.toLowerCase();
+  return (
+    /(^|\/)(test|tests|androidtest|unittest|__tests__|spec|specs)\//.test(lower) ||
+    /\.(test|spec)\.[^./]+$/.test(lower) ||
+    /(?:^|\/)test_[^/]+\.py$/.test(lower) ||
+    /(?:Test|Tests|Spec|Specs|_test|_spec)\.[^./]+$/.test(normalized)
+  );
+}
+
+/** 提取路径的模块顶层目录、二级目录、所在包目录与父级目录，用于依赖采样相关性打分 */
+function splitDirContext(rawPath: string): {
+  topDir: string;
+  twoLevelDir: string;
+  dir: string;
+  parentDir: string;
+} {
+  const normalized = rawPath.replace(/\\/g, '/').replace(/^\.\//, '');
+  const parts = normalized.split('/');
+  const topDir = parts.length > 1 ? parts[0] : '';
+  const twoLevelDir = parts.length > 2 ? `${parts[0]}/${parts[1]}` : topDir;
+  const lastSlash = normalized.lastIndexOf('/');
+  const dir = lastSlash > 0 ? normalized.slice(0, lastSlash) : '';
+  const parentSlash = dir.lastIndexOf('/');
+  const parentDir = parentSlash > 0 ? dir.slice(0, parentSlash) : '';
+  return { topDir, twoLevelDir, dir, parentDir };
+}
+
+/**
+ * 当可分析依赖文件数超过采样上限时，按“与变更文件共享同包/邻近目录/顶层模块目录”优先排序并截取，
+ * 同时对测试文件略降权，确保大型工程中直接调用方与被调用方高概率进入依赖索引。
+ */
+function prioritizeDependencyCandidates(
+  candidates: string[],
+  changedPaths: string[],
+  maxSample: number,
+): string[] {
+  if (candidates.length <= maxSample) {
+    return candidates;
+  }
+
+  const changedTopDirs = new Set<string>();
+  const changedTwoLevelDirs = new Set<string>();
+  const changedDirs = new Set<string>();
+  const changedParentDirs = new Set<string>();
+
+  for (const cp of changedPaths) {
+    const ctx = splitDirContext(cp);
+    if (ctx.topDir) changedTopDirs.add(ctx.topDir);
+    if (ctx.twoLevelDir) changedTwoLevelDirs.add(ctx.twoLevelDir);
+    if (ctx.dir) changedDirs.add(ctx.dir);
+    if (ctx.parentDir) changedParentDirs.add(ctx.parentDir);
+  }
+
+  const scorePath = (filePath: string): number => {
+    const ctx = splitDirContext(filePath);
+    let score = 0;
+
+    // 1. 同包 / 同目录优先
+    if (ctx.dir && changedDirs.has(ctx.dir)) {
+      score += 100;
+    } else if (
+      // 2. 邻近目录 / 相邻子包（同父目录或直接父子目录）
+      (ctx.parentDir && (changedParentDirs.has(ctx.parentDir) || changedDirs.has(ctx.parentDir))) ||
+      (ctx.dir && changedParentDirs.has(ctx.dir))
+    ) {
+      score += 65;
+    }
+
+    // 3. 共享顶层模块目录（如 Android 的 app/、common_ui/）与二级子目录
+    if (ctx.topDir && changedTopDirs.has(ctx.topDir)) {
+      score += 40;
+    }
+    if (ctx.twoLevelDir && ctx.twoLevelDir !== ctx.topDir && changedTwoLevelDirs.has(ctx.twoLevelDir)) {
+      score += 15;
+    }
+
+    // 4. 测试文件略降权，优先保留生产源码调用关系
+    if (isTestCandidatePath(filePath)) {
+      score -= 25;
+    }
+
+    return score;
+  };
+
+  return candidates
+    .map((filePath, index) => ({ filePath, score: scorePath(filePath), index }))
+    .sort((a, b) => (b.score !== a.score ? b.score - a.score : a.index - b.index))
+    .slice(0, maxSample)
+    .map((item) => item.filePath);
 }
 
 export class ReviewAppService {
@@ -232,7 +338,12 @@ export class ReviewAppService {
 
     const localConfig = await this.db.getLocalZoneConfig(repo.id);
     if (localConfig) {
-      return { config: localConfig, source: 'local_override', hasRepoConfigFile };
+      // 自愈修复历史版本中 infra-build 误吞业务模块目录的受损本地配置
+      const fixed = repairCorruptedInfraBuildGlobs(localConfig);
+      if (fixed.repaired) {
+        await this.db.saveLocalZoneConfig(repo.id, fixed.config);
+      }
+      return { config: fixed.config, source: 'local_override', hasRepoConfigFile };
     }
 
     if (repoConfig) {
@@ -531,7 +642,10 @@ export class ReviewAppService {
       workspaceId: workspace.id,
       title: params.title.trim() || `${repo.name} 审查任务`,
       taskScope: {
-        allowedBlockIds: params.allowedBlockIds,
+        allowedBlockIds: this.normalizeAllowedBlockIds(
+          params.allowedBlockIds,
+          policySnapshot.config.blocks.map((b) => b.id),
+        ),
         requirementSummary: params.requirementSummary,
       },
       policySnapshot,
@@ -681,7 +795,10 @@ export class ReviewAppService {
       workspaceId: workspace.id,
       title: params.title?.trim() || defaultTitle.slice(0, 160),
       taskScope: {
-        allowedBlockIds: params.allowedBlockIds ?? [],
+        allowedBlockIds: this.normalizeAllowedBlockIds(
+          params.allowedBlockIds ?? [],
+          policySnapshot.config.blocks.map((b) => b.id),
+        ),
         requirementSummary: params.requirementSummary?.trim() || toCommit.subject || '',
       },
       policySnapshot,
@@ -1001,6 +1118,19 @@ export class ReviewAppService {
       }
     }
 
+    // 历史受损区片配置自动自愈：非仓库显式提交的 zones.json 时，清理 infra-build 误吞的业务模块通配并持久化
+    if (session.policySnapshot.source !== 'repo_file') {
+      const fixedPolicy = repairCorruptedInfraBuildGlobs(session.policySnapshot.config);
+      if (fixedPolicy.repaired) {
+        const repairedPolicy = this.buildPolicySnapshot(
+          fixedPolicy.config,
+          session.policySnapshot.source,
+        );
+        session.policySnapshot = repairedPolicy;
+        await this.db.updateSessionPolicySnapshot(session.id, repairedPolicy);
+      }
+    }
+
     // 自动推断区片动态保底：若缺少 projectRole 或本次改动中有文件因截断掉出模块，自动按改动文件优先重新归并（不覆盖用户手动配置）
     const changedPathsForInfer = comparison.files.map((f) => f.path);
     const hasUnmappedInInferred =
@@ -1027,6 +1157,25 @@ export class ReviewAppService {
 
     const zoneConfig = session.policySnapshot.config;
     const matcher = new ZoneMatcher(zoneConfig);
+
+    // 自愈历史 Gradle 吞并 Bug 遗留的残缺白名单：
+    // 旧版曾把全部业务模块吞进 infra-build，导致会话白名单（含用户切换项目角色产生的 local_override）
+    // 里仅剩 ['infra-build'] 或 ['infra-build', 'infra-tests']；
+    // 业务模块拆回后若继续保留该残缺白名单，会把所有业务模块误报为「越界」。此处自动清空残缺白名单（不影响含任意业务块的手工白名单）。
+    if (
+      session.policySnapshot.source !== 'repo_file' &&
+      session.taskScope.allowedBlockIds.length > 0 &&
+      session.taskScope.allowedBlockIds.includes('infra-build') &&
+      session.taskScope.allowedBlockIds.every((id) => id.startsWith('infra-')) &&
+      zoneConfig.blocks.some((b) => b.domainId !== 'infra')
+    ) {
+      session.taskScope = {
+        ...session.taskScope,
+        allowedBlockIds: [],
+      };
+      await this.db.updateTaskScope(session.id, session.taskScope);
+    }
+
     const allowedSet = new Set(session.taskScope.allowedBlockIds);
     const hasWhitelist = allowedSet.size > 0;
 
@@ -1242,11 +1391,18 @@ export class ReviewAppService {
       toSnapshot.workingEntries.length === 0 && toSnapshot.headOid
         ? await this.git.listTreeFilesAtCommit(target.worktreePath, toSnapshot.headOid, 5000)
         : await this.git.listProjectFiles(target.worktreePath, 5000);
-    const MAX_REPO_AST_SAMPLE = 400;
-    const changedPathSet = new Set(filesMeta.map((f) => f.path));
-    const tsRepoCandidates = allRepoPaths.filter((p) => isTsJsSupportedFile(p) && !changedPathSet.has(p));
-    const repoScanTruncated = tsRepoCandidates.length > MAX_REPO_AST_SAMPLE;
-    const sampledRepoPaths = tsRepoCandidates.slice(0, MAX_REPO_AST_SAMPLE);
+    const MAX_REPO_AST_SAMPLE = 600;
+    const changedPaths = filesMeta.map((f) => f.path);
+    const changedPathSet = new Set(changedPaths);
+    const dependencyCandidates = allRepoPaths.filter(
+      (p) => isDependencyAnalyzableFile(p) && !changedPathSet.has(p),
+    );
+    const repoScanTruncated = dependencyCandidates.length > MAX_REPO_AST_SAMPLE;
+    const sampledRepoPaths = prioritizeDependencyCandidates(
+      dependencyCandidates,
+      changedPaths,
+      MAX_REPO_AST_SAMPLE,
+    );
 
     const repoTextFiles: Array<{ path: string; content: string; contentHash?: string }> = [];
     const IO_BATCH = 12;
@@ -1589,14 +1745,29 @@ export class ReviewAppService {
     return resolver(params.filePath);
   }
 
+  /**
+   * 规范化任务范围白名单：
+   * 全选所有模块在语义上等价于「不限制范围」，统一落盘为空数组 []，
+   * 避免后续新增模块或重新拆分区片时，被历史全选列表误报为「范围越界」。
+   */
+  private normalizeAllowedBlockIds(allowedBlockIds: string[], allBlockIds: string[]): string[] {
+    if (allowedBlockIds.length === 0) return [];
+    const deduped = Array.from(new Set(allowedBlockIds));
+    if (allBlockIds.length > 0 && allBlockIds.every((id) => deduped.includes(id))) {
+      return [];
+    }
+    return deduped;
+  }
+
   async updateTaskScope(params: {
     sessionId: string;
     allowedBlockIds: string[];
     requirementSummary: string;
   }): Promise<ReviewOverviewPayload> {
     const bundle = await this.db.getSessionBundle(params.sessionId);
+    const allBlockIds = bundle?.session.policySnapshot.config.blocks.map((b) => b.id) ?? [];
     await this.db.updateTaskScope(params.sessionId, {
-      allowedBlockIds: params.allowedBlockIds,
+      allowedBlockIds: this.normalizeAllowedBlockIds(params.allowedBlockIds, allBlockIds),
       requirementSummary: params.requirementSummary,
       activeRequirementDocId: bundle?.session.taskScope.activeRequirementDocId ?? null,
       activeRequirementVersion: bundle?.session.taskScope.activeRequirementVersion ?? null,
@@ -3063,6 +3234,159 @@ export class ReviewAppService {
     ctrl.abort();
     this.activeLlmAbortControllers.delete(sessionId);
     return true;
+  }
+
+  /* ==================== 审查简报一键转交 AI（复制 Prompt / 懒人代审 / 直接按报告修） ==================== */
+
+  async buildReportHandoffPrompt(
+    params: BuildReportHandoffInput,
+  ): Promise<{ markdown: string; includedCount: number }> {
+    const overview = await this.getReviewOverview({
+      sessionId: params.sessionId,
+      roundId: params.roundId,
+    });
+    return buildReportHandoffMarkdown({
+      overview,
+      mode: params.mode,
+      sections: params.sections,
+      extraInstruction: params.extraInstruction,
+    });
+  }
+
+  /** 将当前审查报告按所选分块直接转交给指定本机官方 CLI（支持只读懒人代审或直接落盘修复） */
+  async executeReportHandoffWithCli(
+    params: ExecuteReportHandoffCliInput,
+  ): Promise<ExecuteReportHandoffResult> {
+    const bundle = await this.db.getSessionBundle(params.sessionId);
+    if (!bundle) throw new Error(`未找到审查会话: ${params.sessionId}`);
+
+    const spec = getLocalCliToolSpec(params.toolId);
+    let binaryPath = spec.binaryName;
+    if (!this.localCliExecutor) {
+      const installed = await detectInstalledCliTools();
+      const target = installed.find((t) => t.id === params.toolId);
+      if (!target || !target.installed || !target.binaryPath) {
+        throw new Error(`未检测到本机 ${spec.displayName}，请先安装并登录：${spec.installHint}`);
+      }
+      binaryPath = target.binaryPath;
+    }
+
+    const built = await this.buildReportHandoffPrompt({
+      sessionId: params.sessionId,
+      roundId: params.roundId,
+      mode: params.mode,
+      sections: params.sections,
+      extraInstruction: params.extraInstruction,
+    });
+
+    if (built.includedCount === 0 && !params.extraInstruction?.trim()) {
+      throw new Error('所选分块当前均无待处理条目，请勾选其他分块或输入补充要求');
+    }
+
+    let extraEnv: Record<string, string> | undefined;
+    if (params.toolId === 'dsh' && !process.env.DEEPSEEK_API_KEY) {
+      const savedDeepSeekKey = await this.credentialStore.resolveOptionalApiKey('deepseek-direct');
+      if (savedDeepSeekKey) {
+        extraEnv = { DEEPSEEK_API_KEY: savedDeepSeekKey };
+      }
+    }
+
+    const prevCtrl = this.activeLlmAbortControllers.get(params.sessionId);
+    if (prevCtrl) prevCtrl.abort();
+    const controller = new AbortController();
+    this.activeLlmAbortControllers.set(params.sessionId, controller);
+
+    try {
+      if (params.mode === 'cli_triage') {
+        const { replyText } = await executeLocalCliReadOnlyText({
+          toolId: params.toolId,
+          binaryPath,
+          repoPath: bundle.target.worktreePath,
+          prompt: built.markdown,
+          extraEnv,
+          signal: controller.signal,
+          executor: this.localCliExecutor,
+        });
+        const triage = parseReportHandoffTriageReply({
+          rawText: replyText,
+          toolId: params.toolId,
+          toolDisplayName: spec.displayName.replace(' (本机官方)', ''),
+        });
+        return { mode: 'cli_triage', triage };
+      }
+
+      // mode === 'cli_fix'：直接让选定 CLI 按勾选报告落盘修复，并自动抓取下一轮 Diff 供二审
+      const { replySummary } = await executeLocalCliWorkspaceFix({
+        toolId: params.toolId,
+        binaryPath,
+        repoPath: bundle.target.worktreePath,
+        prompt: built.markdown,
+        extraEnv,
+        signal: controller.signal,
+        executor: this.localCliExecutor,
+      });
+
+      const latestRound = bundle.rounds[bundle.rounds.length - 1];
+      const latestSnapshot = await this.db.getSnapshotById(latestRound.snapshotId);
+      const probeSnapshot = await this.snapshotService.captureWorktreeSnapshot({
+        id: `handoff_probe_${Date.now()}`,
+        targetId: bundle.target.id,
+        repositoryId: bundle.target.repositoryId,
+        worktreeId: bundle.target.worktreeId,
+        worktreePath: bundle.target.worktreePath,
+        label: 'handoff_fix_probe',
+        persistToDisk: false,
+      });
+
+      let modifiedFiles: string[] = [];
+      if (latestSnapshot) {
+        const cmp = await this.snapshotService.compareSnapshots({
+          targetId: bundle.target.id,
+          worktreePath: bundle.target.worktreePath,
+          fromSnapshot: latestSnapshot,
+          toSnapshot: probeSnapshot,
+          persistToDisk: false,
+        });
+        modifiedFiles = cmp.files.map((f) => f.path);
+      }
+
+      if (modifiedFiles.length > 0) {
+        const nextOverview = await this.captureNextRound(params.sessionId);
+        return {
+          mode: 'cli_fix',
+          fixResult: {
+            overview: nextOverview,
+            toolId: params.toolId,
+            toolDisplayName: spec.displayName,
+            didModifyFiles: true,
+            modifiedFiles,
+            submittedItemCount: built.includedCount,
+            replySummary: replySummary.slice(0, 1500),
+          },
+        };
+      }
+
+      const unchangedOverview = await this.getReviewOverview({
+        sessionId: params.sessionId,
+        roundId: params.roundId,
+      });
+      return {
+        mode: 'cli_fix',
+        fixResult: {
+          overview: unchangedOverview,
+          toolId: params.toolId,
+          toolDisplayName: spec.displayName,
+          didModifyFiles: false,
+          modifiedFiles: [],
+          submittedItemCount: built.includedCount,
+          replySummary: replySummary.slice(0, 1500),
+        },
+      };
+    } finally {
+      if (this.activeLlmAbortControllers.get(params.sessionId) === controller) {
+        this.activeLlmAbortControllers.delete(params.sessionId);
+      }
+    }
   }
 
   /* ==================== 需求文档投喂、CLI 整理、留档与中途变更同步 ==================== */

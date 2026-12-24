@@ -1,7 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import type { FileDiffMeta, StoredFindingState } from '@core/domain/types';
 import { reconcileFindingsAcrossRounds } from '@core/matching/findingMatcher';
-import { createFullstackTemplate } from '@core/zones/templates';
+import {
+  createFullstackTemplate,
+  inferZoneConfigFromPaths,
+  repairCorruptedInfraBuildGlobs,
+} from '@core/zones/templates';
+import { ZoneMatcher } from '@core/zones/zoneMatcher';
 import { AstResultCache, executeStaticAnalysisJob } from '@worker/analysisEngine';
 
 function makeMeta(
@@ -337,22 +342,22 @@ it('old deleted case', () => { expect(2).toEqual(2); });`,
     expect(skippedCarry?.lifecycleStatus).toBe('unverified');
   });
 
-  it('诚实覆盖率：非 TS/JS 源码文件明确标为 unsupported/partial 并报告未支持扩展名', () => {
+  it('诚实覆盖率：未支持解析的语言（如 .rs）明确标为 unsupported 并报告扩展名', () => {
     const config = createFullstackTemplate('polyglot');
     const cache = new AstResultCache();
     const res = executeStaticAnalysisJob(
       {
         targetId: 'tgt_1',
         zoneConfig: config,
-        filesMeta: [makeMeta('backend/services/billing.py', 'be-domain', 'backend')],
-        allRepoPaths: ['backend/services/billing.py'],
+        filesMeta: [makeMeta('backend/services/billing.rs', 'be-domain', 'backend')],
+        allRepoPaths: ['backend/services/billing.rs'],
         repoScanTruncated: false,
         repoTextFiles: [],
         changedFilePairs: [
           {
-            path: 'backend/services/billing.py',
-            oldContent: 'def bill(): return 1',
-            newContent: 'def bill(): return 2',
+            path: 'backend/services/billing.rs',
+            oldContent: 'fn bill() -> i32 { 1 }',
+            newContent: 'fn bill() -> i32 { 2 }',
           },
         ],
       },
@@ -361,6 +366,111 @@ it('old deleted case', () => { expect(2).toEqual(2); });`,
 
     expect(res.coverage.astDependencyStatus).toBe('unsupported');
     expect(res.coverage.unsupportedLanguageFiles).toBe(1);
-    expect(res.coverage.unsupportedExtensions).toContain('.py');
+    expect(res.coverage.unsupportedExtensions).toContain('.rs');
+  });
+
+  it('Android / Gradle 项目防吞并与自愈 + Kotlin/XML 跨模块影响图谱真实建边', () => {
+    const repoPaths = [
+      'settings.gradle',
+      'app/build.gradle',
+      'common_ui/build.gradle',
+      'module_home/build.gradle',
+      'app/src/main/AndroidManifest.xml',
+      'app/src/main/java/com/example/app/fragment/VideoTabFragment.kt',
+      'app/src/main/java/com/example/app/adapter/VideoProductAdapter.kt',
+      'app/src/main/res/layout/app_item_video_product.xml',
+      'common_ui/src/main/java/com/example/ui/ShortVideoPlayerView.kt',
+      'module_home/src/main/java/com/example/home/VideoInteractionModels.kt',
+    ];
+
+    // 1. 验证 inferZoneConfigFromPaths 不再因 app/build.gradle 误生成 app/** 吞并整个业务模块
+    const inferred = inferZoneConfigFromPaths('android-shop', repoPaths, undefined, [
+      'common_ui/src/main/java/com/example/ui/ShortVideoPlayerView.kt',
+      'module_home/src/main/java/com/example/home/VideoInteractionModels.kt',
+    ]);
+    const infraBlock = inferred.blocks.find((b) => b.id === 'infra-build');
+    expect(infraBlock?.includeGlobs).not.toContain('app/**');
+    expect(infraBlock?.includeGlobs).not.toContain('common_ui/**');
+    expect(infraBlock?.includeGlobs).not.toContain('module_home/**');
+
+    const matcher = new ZoneMatcher(inferred);
+    const playerMatch = matcher.matchFile('common_ui/src/main/java/com/example/ui/ShortVideoPlayerView.kt');
+    const modelMatch = matcher.matchFile('module_home/src/main/java/com/example/home/VideoInteractionModels.kt');
+    const fragMatch = matcher.matchFile('app/src/main/java/com/example/app/fragment/VideoTabFragment.kt');
+    expect(playerMatch.block?.id).not.toBe('infra-build');
+    expect(modelMatch.block?.id).not.toBe('infra-build');
+    expect(fragMatch.block?.id).not.toBe('infra-build');
+    expect(playerMatch.block?.id).not.toBe(fragMatch.block?.id);
+
+    // 2. 验证历史受损旧配置（infra-build 含 app/**、common_ui/**）能被自动自愈修复
+    const corrupted = {
+      ...inferred,
+      blocks: inferred.blocks.map((b) =>
+        b.id === 'infra-build'
+          ? { ...b, includeGlobs: ['settings.gradle', 'app/**', 'common_ui/**', 'gradle/**'] }
+          : b,
+      ),
+    };
+    const healed = repairCorruptedInfraBuildGlobs(corrupted);
+    expect(healed.repaired).toBe(true);
+    const healedInfra = healed.config.blocks.find((b) => b.id === 'infra-build');
+    expect(healedInfra?.includeGlobs).not.toContain('app/**');
+    expect(healedInfra?.includeGlobs).not.toContain('common_ui/**');
+    expect(healedInfra?.includeGlobs).toContain('gradle/**');
+    expect(healedInfra?.includeGlobs).toContain('**/*.gradle');
+
+    // 3. 验证 Kotlin / XML 跨模块依赖边能真实画出 Ring 0 -> Ring 1 扩散图谱
+    const cache = new AstResultCache();
+    const res = executeStaticAnalysisJob(
+      {
+        targetId: 'tgt_android',
+        zoneConfig: inferred,
+        filesMeta: [
+          makeMeta(
+            'common_ui/src/main/java/com/example/ui/ShortVideoPlayerView.kt',
+            playerMatch.block?.id ?? null,
+            playerMatch.block?.domainId ?? null,
+          ),
+          makeMeta(
+            'module_home/src/main/java/com/example/home/VideoInteractionModels.kt',
+            modelMatch.block?.id ?? null,
+            modelMatch.block?.domainId ?? null,
+          ),
+        ],
+        allRepoPaths: repoPaths,
+        repoScanTruncated: false,
+        repoTextFiles: [
+          {
+            path: 'app/src/main/java/com/example/app/fragment/VideoTabFragment.kt',
+            content: [
+              'package com.example.app.fragment',
+              'import com.example.ui.ShortVideoPlayerView',
+              'import com.example.home.VideoInteractionModels',
+              'class VideoTabFragment { fun bind(v: ShortVideoPlayerView) { val m = R.layout.app_item_video_product } }',
+            ].join('\n'),
+          },
+        ],
+        changedFilePairs: [
+          {
+            path: 'common_ui/src/main/java/com/example/ui/ShortVideoPlayerView.kt',
+            oldContent: 'package com.example.ui\nclass ShortVideoPlayerView',
+            newContent: 'package com.example.ui\nclass ShortVideoPlayerView { fun setInfoTopVisible(v: Boolean) {} }',
+          },
+          {
+            path: 'module_home/src/main/java/com/example/home/VideoInteractionModels.kt',
+            oldContent: 'package com.example.home\ndata class VideoInteractionModels(val id: String)',
+            newContent: 'package com.example.home\ndata class VideoInteractionModels(val id: String, val products: List<String> = emptyList())',
+          },
+        ],
+      },
+      cache,
+    );
+
+    expect(res.coverage.astDependencyStatus).toBe('partial');
+    expect(res.impactGraph.edges.length).toBeGreaterThanOrEqual(2);
+    // 消费方 VideoTabFragment 所在模块被识别为 Ring 1 直接波及
+    const fragNode = res.impactGraph.nodes.find((n) => n.blockId === fragMatch.block?.id);
+    expect(fragNode?.ring).toBe(1);
+    expect(res.impactGraph.edges.some((e) => e.target === fragMatch.block?.id && e.sourceLine === 2)).toBe(true);
   });
 });

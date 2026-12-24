@@ -822,6 +822,62 @@ export interface ExecuteLocalCliFixResult {
   replySummary: string;
 }
 
+/** 转交整份审查简报给 AI 时的可选分块配置 */
+export interface ReportHandoffSections {
+  includeBehavior: boolean;
+  includeFindings: boolean;
+  includeScopeCreep: boolean;
+  includeDecisions: boolean;
+  includeSeams: boolean;
+  includeMissingScenarios: boolean;
+}
+
+/** 报告转交模式：复制交接 Prompt / 本机 CLI 直接按报告修 / 本机 CLI 只读代审浓缩结论 */
+export type ReportHandoffMode = 'copy_prompt' | 'cli_fix' | 'cli_triage';
+
+export interface BuildReportHandoffInput {
+  sessionId: string;
+  roundId: string;
+  mode: ReportHandoffMode;
+  sections: ReportHandoffSections;
+  extraInstruction?: string;
+}
+
+export interface ExecuteReportHandoffCliInput {
+  sessionId: string;
+  roundId: string;
+  toolId: LocalCliToolId;
+  mode: 'cli_fix' | 'cli_triage';
+  sections: ReportHandoffSections;
+  extraInstruction?: string;
+}
+
+/** 懒人代审模式（只读浓缩结论）返回的结构化拍板简报 */
+export interface ReportHandoffTriageResult {
+  verdict: 'ship_ready' | 'fix_then_ship' | 'needs_human_decision';
+  oneLineSummary: string;
+  mustDecideByHuman: Array<{
+    topic: string;
+    recommendation: string;
+    whyHumanMatters: string;
+  }>;
+  autoFixableItems: string[];
+  safeToIgnoreNote?: string;
+  toolId: LocalCliToolId;
+  toolDisplayName: string;
+  rawReply: string;
+}
+
+export type ExecuteReportHandoffResult =
+  | {
+      mode: 'cli_fix';
+      fixResult: ExecuteLocalCliFixResult;
+    }
+  | {
+      mode: 'cli_triage';
+      triage: ReportHandoffTriageResult;
+    };
+
 export interface LocalCliSendPreview {
   previewId: string;
   toolId: LocalCliToolId;
@@ -1269,6 +1325,14 @@ export interface DesktopBridge {
   }): Promise<{ overview: ReviewOverviewPayload; report: StoredSemanticReport }>;
   executeLocalCliFix(params: ExecuteLocalCliFixInput): Promise<ExecuteLocalCliFixResult>;
   executeLocalCliBatchFix(params: ExecuteLocalCliBatchFixInput): Promise<ExecuteLocalCliFixResult>;
+  buildReportHandoffPrompt(params: BuildReportHandoffInput): Promise<{
+    markdown: string;
+    includedCount: number;
+  }>;
+  exportReportHandoffMarkdown(params: BuildReportHandoffInput): Promise<{ savedPath: string } | null>;
+  executeReportHandoffWithCli(
+    params: ExecuteReportHandoffCliInput,
+  ): Promise<ExecuteReportHandoffResult>;
   cancelLlmAnalysis(sessionId: string): Promise<boolean>;
 
   /* 需求文档投喂、CLI 整理、留档与中途变更同步 */

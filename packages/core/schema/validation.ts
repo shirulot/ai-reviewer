@@ -151,6 +151,32 @@ export const ExecuteLocalCliBatchFixInputSchema = z.object({
   extraInstruction: z.string().max(4000).optional(),
 });
 
+export const ReportHandoffSectionsSchema = z.object({
+  includeBehavior: z.boolean(),
+  includeFindings: z.boolean(),
+  includeScopeCreep: z.boolean(),
+  includeDecisions: z.boolean(),
+  includeSeams: z.boolean(),
+  includeMissingScenarios: z.boolean(),
+});
+
+export const BuildReportHandoffInputSchema = z.object({
+  sessionId: z.string().min(1).max(128),
+  roundId: z.string().min(1).max(128),
+  mode: z.enum(['copy_prompt', 'cli_fix', 'cli_triage']),
+  sections: ReportHandoffSectionsSchema,
+  extraInstruction: z.string().max(4000).optional(),
+});
+
+export const ExecuteReportHandoffCliInputSchema = z.object({
+  sessionId: z.string().min(1).max(128),
+  roundId: z.string().min(1).max(128),
+  toolId: LocalCliToolIdSchema,
+  mode: z.enum(['cli_fix', 'cli_triage']),
+  sections: ReportHandoffSectionsSchema,
+  extraInstruction: z.string().max(4000).optional(),
+});
+
 export const UpdateTaskScopeInputSchema = z.object({
   sessionId: z.string().min(1).max(128),
   allowedBlockIds: z.array(z.string().min(1).max(64)),

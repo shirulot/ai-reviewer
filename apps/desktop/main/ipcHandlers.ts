@@ -12,9 +12,11 @@ import {
 } from '@core/schema/semanticReport';
 import {
   AddReworkItemInputSchema,
+  BuildReportHandoffInputSchema,
   CreateSessionInputSchema,
   ExecuteLocalCliBatchFixInputSchema,
   ExecuteLocalCliFixInputSchema,
+  ExecuteReportHandoffCliInputSchema,
   GetFileDiffInputSchema,
   GetOverviewInputSchema,
   HumanVerdictSchema,
@@ -450,6 +452,30 @@ export function registerIpcHandlers(params: {
   handle('review:executeLocalCliBatchFix', async (_e, rawParams: unknown) => {
     const parsed = ExecuteLocalCliBatchFixInputSchema.parse(rawParams);
     return service.executeLocalCliBatchFix(parsed);
+  });
+
+  handle('review:buildReportHandoffPrompt', async (_e, rawParams: unknown) => {
+    const parsed = BuildReportHandoffInputSchema.parse(rawParams);
+    return service.buildReportHandoffPrompt(parsed);
+  });
+
+  handle('review:exportReportHandoffMarkdown', async (_e, rawParams: unknown) => {
+    const parsed = BuildReportHandoffInputSchema.parse(rawParams);
+    const { markdown } = await service.buildReportHandoffPrompt(parsed);
+    const win = getMainWindow();
+    const res = await dialog.showSaveDialog(win ?? undefined!, {
+      title: '导出审查报告转交 Markdown',
+      defaultPath: `ai-review-handoff-${new Date().toISOString().slice(0, 10)}.md`,
+      filters: [{ name: 'Markdown 文档', extensions: ['md'] }],
+    });
+    if (res.canceled || !res.filePath) return null;
+    await fs.writeFile(res.filePath, markdown, 'utf8');
+    return { savedPath: res.filePath };
+  });
+
+  handle('review:executeReportHandoffWithCli', async (_e, rawParams: unknown) => {
+    const parsed = ExecuteReportHandoffCliInputSchema.parse(rawParams);
+    return service.executeReportHandoffWithCli(parsed);
   });
 
   handle('review:cancelLlmAnalysis', async (_e, rawId: unknown) => {

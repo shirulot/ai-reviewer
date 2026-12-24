@@ -551,6 +551,29 @@ export async function executeLocalCliStructuredRequirement(params: {
   throw new Error('未知本机 CLI 需求整理异常');
 }
 
+/** 调用本机官方 CLI 只读文本分析（如报告懒人代审浓缩，绝不修改仓库文件） */
+export async function executeLocalCliReadOnlyText(params: {
+  toolId: LocalCliToolId;
+  binaryPath: string;
+  repoPath: string;
+  prompt: string;
+  extraEnv?: Record<string, string>;
+  signal?: AbortSignal;
+  executor?: LocalCliExecutorLike;
+}): Promise<{ replyText: string }> {
+  const executor = params.executor ?? defaultLocalCliExecutor;
+  const rawText = await executor({
+    toolId: params.toolId,
+    binaryPath: params.binaryPath,
+    repoPath: params.repoPath,
+    prompt: params.prompt,
+    mode: 'read-only',
+    extraEnv: params.extraEnv,
+    signal: params.signal,
+  });
+  return { replyText: rawText.trim() };
+}
+
 /** 调用本机官方 CLI 在工作区直接按审查意见执行最小必要代码修改（workspace-write，不抢焦点） */
 export async function executeLocalCliWorkspaceFix(params: {
   toolId: LocalCliToolId;
